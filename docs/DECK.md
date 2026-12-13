@@ -96,7 +96,7 @@ On-call engineers drown in logs but miss the minute that matters.
 - **Compact evidence, not raw logs:** 15-min RED series + baselines + rule findings + top error *templates* (`timeout after <n>ms calling <ip>`), ~2–3k tokens whatever the volume
 - **Strict JSON verdict** per service: anomalous, severity, confidence, category, probable cause, correlated services
 - **Called only at incident onsets:** ~3 calls per 3 h of clean traffic; live run with `openai/gpt-oss-120b`: **8 calls, $0.0057**
-- **Guardrails:** unknown services dropped, healthy services can't be flagged, "critical" needs rule evidence, circuit breaker, $5/day cap
+- **Guardrails:** unknown services dropped, a service with no signal at all can't be flagged, "critical" needs rule evidence, circuit breaker, $5/day cap
 - **Fallback:** no key, timeout, bad JSON or refusal → rules decide alone
 
 ---
@@ -147,8 +147,9 @@ Deferred work, each with a reason: `docs/ROADMAP.md`
 
 | Item | Value |
 |---|---|
-| Time to MVP | 19 min (29 tests) |
-| Time to feature freeze | ~2 h 33 m (106 tests) |
+| First working build | 19 min: ingest → detect → webhook → dashboard, 29 tests (first commit, 08:18 UTC) |
+| Refinement | +2 h 14 m: ingestion hardening, RED rollups, alert outbox, AI layer, docs |
+| Feature freeze | 2 h 33 m, 106 tests |
 | Process | Architecture review → plan → component by component, each with tests |
 | Human role | Architect and reviewer only; **no manual code edits** |
 | Audit log | Every prompt verbatim in `prompts.md` |

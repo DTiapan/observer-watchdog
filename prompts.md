@@ -256,3 +256,22 @@ it to `docs/deck/Observer-Deck.pptx` and `.pdf` with marp-cli. Slides: problem, 
 architecture (new two-row diagram `docs/diagrams/architecture-deck.png`), ingestion contract, rule layer, AI
 analyst, decision modes, alerting, live dashboard, known limitations, build workflow, 2-minute quick start.
 Every number is taken from the README or measured runs. Layout checked by rendering the slides to images.
+
+---
+
+## Prompt 17 · 2026-12-13 11:43 UTC
+
+```
+I don't think so. The wording is correct to says time to MVP 19 minutes. It took quite long. Please change that. may be can put like ""first build in 25 mins then refinenement sort of. on slide 7 wording "healthy services can't be flagged" to "a service with no signal at all can't be flagged".
+
+after that rebuild the PDF, run the tests, confirm .gitignore covers .env and the database file, and confirm no API key is anywhere in the repo or prompts.md. this is going to final cross check
+```
+
+**Agent outcome:** Slide 12 now reads "First working build: 19 min (first commit, 08:18 UTC)", then "Refinement: +2 h 14 m"
+and "Feature freeze: 2 h 33 m, 106 tests". Kept 19 rather than 25 because the git log and this audit log both record
+the first build at 08:18 (timer started 07:59:34). Slide 7 wording changed as requested. PDF and PPTX rebuilt and
+checked. 106 tests pass. `.gitignore` now also covers SQLite WAL/SHM sidecars, any `*.db`/`*.sqlite` file and
+`.env.*` (keeping `.env.example`); verified with `git check-ignore`. Key scan (OpenRouter/OpenAI/Anthropic/GitHub/AWS/
+Google/Slack patterns, bearer tokens, private keys) over the working tree, all commits, prompts.md, the deck files
+and the project-file copies: no matches. No `.env` or database file was ever committed. Only dummy values exist
+(`test-key` in tests).
