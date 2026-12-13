@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import ai as ai_mod
 from . import alerts as alerts_mod
 from .config import get_settings
 from .db import connect, init_db, reset
@@ -141,6 +142,7 @@ def simulate(body: SimulateBody = SimulateBody()):
 @app.post("/admin/reset", tags=["demo"])
 def admin_reset():
     reset(get_settings().db_path)
+    ai_mod.reset_state()
     return {"ok": True}
 
 
@@ -151,6 +153,23 @@ def health():
     with connect(s.db_path) as conn:
         n = conn.execute("SELECT COUNT(*) FROM logs").fetchone()[0]
     return {"status": "ok", "logs": n, "webhook_target": s.webhook_url or alerts_mod.INTERNAL_TARGET}
+
+
+@app.get("/ai/status", tags=["ai"])
+def ai_status():
+    """AI layer state: active | disabled (no OPENROUTER_API_KEY) | circuit_open | budget_exceeded,
+    plus 24h call count, cost and the last run (with its error, if it failed)."""
+    return ai_mod.status(get_settings())
+
+
+@app.get("/ai/runs", tags=["ai"])
+def ai_runs(limit: int = Query(20, le=200)):
+    """Recent AI analyses: model, latency, tokens, cost and the validated verdicts."""
+    with connect(get_settings().db_path) as conn:
+        rows = _rows(conn, "SELECT * FROM ai_runs ORDER BY minute DESC LIMIT ?", (limit,))
+    for r in rows:
+        r["verdict"] = json.loads(r["verdict"]) if r["verdict"] else None
+    return rows
 
 
 def _anomaly_index(conn, start: float, service: Optional[str] = None) -> dict:

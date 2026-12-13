@@ -92,6 +92,7 @@
     <div class="card tile"><div class="label">Error rate (range)</div><div class="value" id="kErr">–</div></div>
     <div class="card tile"><div class="label">Anomalous minutes</div><div class="value" id="kAnom">–</div></div>
     <div class="card tile"><div class="label">Webhook alerts delivered</div><div class="value" id="kAlerts">–</div></div>
+    <div class="card tile"><div class="label">AI analyst</div><div class="value" id="kAI">–</div><div class="sub" id="kAISub"></div></div>
   </div>
 
   <div class="grid charts">
@@ -121,7 +122,7 @@
     </div>
     <div class="card">
       <h2>Alert feed</h2>
-      <div class="sub">Webhook outbox: delivered, retrying (max 3 retries) or dead (replayable). Cooldown repeats hidden.</div>
+      <div class="sub">Webhook outbox: delivered, retrying (max 3 retries) or dead (replayable). Badge = which layer raised it. Cooldown and AI-muted repeats hidden.</div>
       <table id="tAlerts"><thead><tr><th>Time (UTC)</th><th>Service</th><th>Severity</th><th>Why</th><th>Delivery</th></tr></thead><tbody></tbody></table>
     </div>
   </div>
@@ -153,6 +154,11 @@ async function api(path, opts) {
 function badge(status) {
   const s = status || 'healthy';
   return `<span class="badge"><span class="dot" style="background:var(${SEV[s]})"></span>${SEV_ICON[s]} ${s}</span>`;
+}
+
+function srcBadge(src) {
+  const label = { both: 'rules + AI', ai: 'AI only', rules: 'rules' }[src || 'rules'];
+  return `<span class="badge" title="Which layer raised this alert">${label}</span>`;
 }
 
 function deliveryCell(a) {
@@ -215,9 +221,9 @@ function datasetsFor(buckets, labels, field, shown) {
 async function refresh() {
   const svc = $('svc').value, minutes = $('range').value;
   try {
-    const [ts, svcs, alerts, health] = await Promise.all([
+    const [ts, svcs, alerts, health, aiS] = await Promise.all([
       api(`/metrics/timeseries?minutes=${minutes}` + (svc ? `&service=${encodeURIComponent(svc)}` : '')),
-      api('/services'), api('/alerts?limit=50'), api('/health'),
+      api('/services'), api('/alerts?limit=50'), api('/health'), api('/ai/status'),
     ]);
     // stable service order for colours
     for (const s of svcs.map(x => x.service).sort()) if (!services.includes(s)) services.push(s);
@@ -243,6 +249,10 @@ async function refresh() {
     const dead = alerts.filter(a => a.status === 'dead').length, pending = alerts.filter(a => a.status === 'pending').length;
     $('kAlerts').textContent = alerts.filter(a => a.status === 'delivered').length +
       (pending || dead ? ` (${pending} retrying, ${dead} dead)` : '');
+    const AI_LABEL = { active: '● on', disabled: 'off (rules only)', circuit_open: 'paused (errors)', budget_exceeded: 'paused (budget)' };
+    $('kAI').textContent = AI_LABEL[aiS.mode] || aiS.mode;
+    $('kAISub').textContent = aiS.mode === 'disabled' ? 'set OPENROUTER_API_KEY to enable'
+      : `${aiS.model} · ${aiS.calls_24h} calls · $${aiS.cost_24h_usd} / $${aiS.daily_budget_usd} today · ${aiS.decision_mode}`;
     $('subtitle').textContent = `${health.logs.toLocaleString()} log lines stored · webhook → ${health.webhook_target} · auto-refresh 10s`;
 
     $('tSvc').querySelector('tbody').innerHTML = svcs.map(s => `<tr>
@@ -253,7 +263,7 @@ async function refresh() {
 
     $('tAlerts').querySelector('tbody').innerHTML = alerts.map(a => `<tr>
       <td>${fmtTime(a.bucket_start)}</td><td>${esc(a.service)}</td><td>${badge(a.severity)}</td>
-      <td class="expl">${esc(a.payload.summary)}</td>
+      <td class="expl">${srcBadge(a.payload.source)} ${esc(a.payload.summary)}</td>
       <td>${deliveryCell(a)}</td></tr>`).join('')
       || '<tr><td colspan="5" class="muted">No alerts fired.</td></tr>';
   } catch (e) { toast('Refresh failed: ' + e.message); }

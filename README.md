@@ -185,6 +185,64 @@ Every anomaly gets a **plain-English explanation** built from the evidence, for 
 | Alerts delivered | 3–4 (one per incident, plus an occasional warning→critical escalation) instead of 16–19 (one per anomalous minute) |
 | Detection run time | ~1 s for 720 buckets |
 
+## The AI layer (OpenRouter)
+
+The rule layer above is fast, free and explainable, but it only knows numbers. The AI layer adds
+judgement: *what kind* of incident this is, whether several services share one cause, and whether
+a borderline blip is worth a page. It runs through the **OpenRouter Python SDK**
+(`openrouter.OpenRouter().chat.send(...)`), so the model is one env var
+(`OBSERVER_AI_MODEL`, default `anthropic/claude-opus-5.5`).
+
+**What the model sees: compact evidence, never raw logs.** One call covers every service for one
+minute (`app/ai.py: build_evidence`), about 2–3k tokens whatever the log volume:
+
+* the last 15 minutes of Rate / Errors / Duration plus their baselines,
+* what the rules found (reasons, z-scores, binomial p-value),
+* the top 4 error-message *templates* of the last 5 minutes, with numbers, IPs, UUIDs and hex
+  masked (`timeout after <n>ms calling <ip>`), counts, and a `new` flag if the template didn't
+  appear in the hour before.
+
+**What it returns:** strict JSON (OpenRouter `response_format: json_schema, strict: true`):
+per service `anomalous`, `severity`, `confidence`, `category` (dependency_failure,
+deployment_regression, capacity_saturation, traffic_loss, …, noise), `probable_cause`, `evidence`,
+`correlated_services`.
+
+**When it is called (cost control).** Not every minute. Only at the *onset* of a stretch where the
+rules fired or a metric is suspicious (z ≥ 2, above the floors, and binomial p < 1%), at most
+`OBSERVER_AI_MAX_CALLS_PER_RUN` (4) per run, and never twice for the same minute. A verdict also
+covers the next 10 minutes of the same incident. Measured on 3 h of simulated traffic: ~3 calls on
+clean traffic, ~6 with three incidents. At Opus 5.5 prices (~$0.02/call) that is well under
+$1/day instead of ~$26/day for one call per minute. A hard daily cap
+(`OBSERVER_AI_DAILY_BUDGET_USD`, $5) stops calls when reached.
+
+**Guardrails: the AI never gets the last word on facts.** `validate()` drops services that aren't
+in the evidence, rejects an "anomalous" claim for a service with no supporting signal at all,
+caps an unsupported "critical" to warning, clamps confidence, and strips unknown correlated
+services. Invalid JSON, timeouts, HTTP errors and refusals all count as "AI unavailable". After 3
+consecutive failures a circuit breaker skips the AI for 5 minutes.
+
+**How the two layers decide** (`OBSERVER_DECISION_MODE`):
+
+| Mode | Behaviour |
+|---|---|
+| `hybrid` (default) | Rules and AI both on. Rules hit + AI agrees → source `both`, the AI cause leads the alert text. AI-only finding with confidence ≥ 0.7 → source `ai` alert. AI calls a rule hit `noise` with confidence ≥ 0.9 → anomaly stored, alert muted (`ai_noise`). |
+| `ai_first` | The AI decides while it is available: a rule hit it rejects is muted. Rules alone decide when the AI is down. |
+| `rules_first` | Rules decide; the AI only annotates. |
+
+In every mode a **critical** rule finding always pages: the AI can't mute it. With no
+`OPENROUTER_API_KEY` the AI is off and the system is exactly the rule engine above.
+
+Endpoints: `GET /ai/status` (active / disabled / circuit_open / budget_exceeded, calls and cost
+in 24 h) and `GET /ai/runs` (each call's latency, tokens, cost and validated verdicts). The
+dashboard has an "AI analyst" tile, and each alert shows a `rules` / `AI only` / `rules + AI` badge.
+Webhook payloads carry `source` and an `ai` block (model, category, probable_cause, confidence,
+correlated_services).
+
+**Honest limits.** The AI path is covered by 15 tests with a mocked OpenRouter client. It has not
+been exercised against the live API from the build environment (openrouter.ai is not reachable
+there); run it locally with a key to see real verdicts. The model can still be wrong about the
+*cause*; the guardrails only stop it from inventing services or paging on healthy data.
+
 ## Alerting
 
 * **Simulated webhook.** By default alerts go to the built-in sink (`internal://webhook-sink`) and
@@ -262,6 +320,13 @@ Example payload:
 | `WEBHOOK_MAX_RETRIES` | `3` | Retries after the first attempt |
 | `WEBHOOK_RETRY_BACKOFF` | `30,120,600` | Seconds before retry 1, 2, 3 |
 | `OBSERVER_IFOREST_CONTAMINATION` | `0.02` | IsolationForest outlier share |
+| `OPENROUTER_API_KEY` | *(empty → AI off)* | Enables the AI layer |
+| `OBSERVER_AI_MODEL` | `anthropic/claude-opus-5.5` | Any OpenRouter model slug |
+| `OBSERVER_DECISION_MODE` | `hybrid` | `hybrid`, `ai_first` or `rules_first` |
+| `OBSERVER_AI_DAILY_BUDGET_USD` | `5` | Stop calling the AI after this spend in 24 h |
+| `OBSERVER_AI_MAX_CALLS_PER_RUN` | `4` | Parallel AI calls per detection run |
+| `OBSERVER_AI_TIMEOUT` | `30` | Seconds per AI call |
+| `OBSERVER_AI_MIN_CONFIDENCE` / `OBSERVER_AI_NOISE_CONFIDENCE` | `0.7` / `0.9` | AI-only alert / AI mute thresholds |
 
 ## Design decisions and honest limitations
 
@@ -269,12 +334,11 @@ Example payload:
   `db.py` is the only module that touches SQL, so swapping in Postgres is a contained change.
 * **p95 comes from a log-scale histogram** (within 5% of the exact nearest-rank value), not exact.
 * **IsolationForest is cached in memory** and refitted at most every 15 min of log time. A restart
-  refits it. It's scheduled to be replaced by the Claude AI layer (see `docs/PLAN-v0.3.md`).
+  refits it.
 * **No seasonality model.** The baseline is the last 30 minutes, so a regular daily peak that's
   steeper than that window could alert. Next step: weekly/daily seasonal baselines (e.g. STL).
-* **Explanations are deterministic templates, not an LLM.** That's a deliberate choice: they're
-  reproducible, free and can't hallucinate. An optional LLM summary could sit on top of the same
-  evidence.
+* **Rule explanations are deterministic templates**; the AI cause is added on top when the AI
+  layer is on. If the AI is down, alerts still carry the reproducible rule explanation.
 * **No auth on the API.** Put it behind a gateway or add API keys before exposing it.
 * The last, still-filling minute is never scored, to avoid alerting on half-empty buckets.
 

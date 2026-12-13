@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS anomalies (
     severity        TEXT NOT NULL,          -- warning | critical
     explanation     TEXT,
     source          TEXT NOT NULL DEFAULT 'rules',   -- rules | ai | both
+    ai              TEXT,                   -- AI verdict JSON (category, cause, confidence...)
     created_at      REAL NOT NULL,
     UNIQUE(service, bucket_start)
 );
@@ -71,6 +72,21 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS ix_alerts_service ON alerts(service, bucket_start);
 
+CREATE TABLE IF NOT EXISTS ai_runs (            -- one row per minute the AI analysed (or failed to)
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    minute          REAL NOT NULL UNIQUE,
+    status          TEXT NOT NULL,          -- ok | error | skipped
+    model           TEXT,
+    latency_ms      INTEGER,
+    prompt_tokens   INTEGER,
+    completion_tokens INTEGER,
+    cost            REAL,
+    error           TEXT,
+    verdict         TEXT,                   -- validated verdicts JSON
+    evidence_chars  INTEGER,
+    created_at      REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS webhook_inbox (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     received_at     REAL NOT NULL,
@@ -89,7 +105,7 @@ CREATE INDEX IF NOT EXISTS ix_alerts_due ON alerts(status, next_attempt_at);
 
 # Columns added after v1. A tiny forward-only migration so existing databases keep working.
 MIGRATIONS = {"logs": {"event_hash": "TEXT", "ingested_at": "REAL"},
-              "anomalies": {"source": "TEXT NOT NULL DEFAULT 'rules'"},
+              "anomalies": {"source": "TEXT NOT NULL DEFAULT 'rules'", "ai": "TEXT"},
               "alerts": {"alert_uid": "TEXT", "next_attempt_at": "REAL", "last_attempt_at": "REAL",
                          "delivered_at": "REAL"}}
 
@@ -132,5 +148,5 @@ def connect(path: str) -> Iterator[sqlite3.Connection]:
 
 def reset(path: str) -> None:
     with connect(path) as conn:
-        for t in ("logs", "metrics_minute", "anomalies", "alerts", "webhook_inbox"):
+        for t in ("logs", "metrics_minute", "anomalies", "alerts", "webhook_inbox", "ai_runs"):
             conn.execute(f"DELETE FROM {t}")

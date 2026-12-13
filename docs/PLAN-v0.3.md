@@ -1,6 +1,6 @@
 # Plan v0.3: RED metrics, two-layer detection (AI + rules), durable alert delivery
 
-Status: **Steps 1 and 2 built** (rollups + RED rules; alert outbox with max 3 retries). Steps 3–4 proposed. Steps are in build order, and each one ships with tests.
+Status: **Steps 1–3 built** (rollups + RED rules; alert outbox with max 3 retries; AI layer on OpenRouter with hybrid / ai_first / rules_first decision modes). Step 4 partly built (AI tile, source badges). The AI layer was built on the OpenRouter SDK instead of the Anthropic SDK at the reviewer's request; see README → The AI layer. Steps are in build order, and each one ships with tests.
 
 ## 0. Answers to the review questions
 

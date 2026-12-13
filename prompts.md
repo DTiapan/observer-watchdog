@@ -118,3 +118,20 @@ enqueued in the same transaction as its anomaly; a background worker delivers it
 permanent; then `dead` with a Replay endpoint and button. Stable X-Observer-Alert-Id for receiver
 dedup. Detection no longer sleeps on retries. Verified live: a flaky receiver delivered on retry,
 a down receiver went dead after 4 attempts, and replay worked. 90 tests.
+
+---
+
+## Prompt 8 · 2026-12-13 09:22 UTC
+
+```
+We can use a open router. we can use that for the AI layer. You can implement the methods from Open Router SDK.
+```
+
+**Agent outcome:** Built Step 3 on the OpenRouter Python SDK (`chat.send` with a strict JSON schema,
+default model `anthropic/claude-opus-5.5`). Compact evidence per minute (RED series, baselines, rule
+findings, masked error templates with a "new" flag), called only at incident onsets (~3 calls per 3 h
+on clean traffic). Guardrails: hallucinated services dropped, unsupported claims rejected, critical
+needs rule evidence, circuit breaker, daily budget cap; any failure falls back to rules. Decision
+modes hybrid (default) / ai_first / rules_first; critical rule hits are never muted. `/ai/status`,
+`/ai/runs`, dashboard AI tile and source badges, `ai` block in webhook payloads. 105 tests (AI mocked;
+openrouter.ai is not reachable from the build container, so no live call was made).

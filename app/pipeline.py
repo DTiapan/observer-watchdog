@@ -9,7 +9,9 @@ from typing import Iterable, Optional
 import numpy as np
 import pandas as pd
 
-from . import alerts
+import json
+
+from . import ai, alerts
 from .config import Settings
 from .db import connect
 from . import rollups
@@ -100,6 +102,61 @@ def _clean(v):
     return v
 
 
+AI_CARRY_SECONDS = 600  # a verdict for an incident's onset minute also covers the next 10 minutes
+
+
+def _verdict_for(verdicts: dict, service: str, minute: float) -> Optional[dict]:
+    best = None
+    for (svc, m), v in verdicts.items():
+        if svc == service and minute - AI_CARRY_SECONDS <= m <= minute and (best is None or m > best[0]):
+            best = (m, v)
+    if best is None:
+        return None
+    return dict(best[1], exact=best[0] == minute)
+
+
+def decide(closed: pd.DataFrame, flagged: pd.DataFrame, verdicts: dict, s: Settings) -> list[tuple[dict, Optional[str]]]:
+    """Combine the rule layer and the AI layer. Returns [(anomaly row, mute_reason or None)].
+
+    hybrid      rules hit + AI agrees            -> source 'both', AI cause in the explanation
+                rules hit + AI says noise (>=0.9) -> stored, alert muted (ai_noise); never for critical
+                rules miss + AI flags (>=0.7)     -> source 'ai' anomaly + alert (exact minute only)
+                AI unavailable                    -> rules only
+    ai_first    like hybrid, but while the AI has a verdict a rule hit it calls 'not anomalous' is muted
+                (critical rule hits still page: a hard floor the AI can't override)
+    rules_first rules decide; the AI only annotates
+    """
+    mode = s.ai_decision_mode if s.ai_decision_mode in ("hybrid", "ai_first", "rules_first") else "hybrid"
+    out: list[tuple[dict, Optional[str]]] = []
+    flagged_keys = set()
+    for row in flagged.sort_values("bucket_start").to_dict("records"):
+        row = {k: _clean(v) for k, v in row.items()}
+        flagged_keys.add((row["service"], row["bucket_start"]))
+        v = _verdict_for(verdicts, row["service"], row["bucket_start"])
+        row["ai"], row["source"], mute = v, "rules", None
+        if v:
+            if v.get("anomalous"):
+                row["source"] = "both"
+            elif mode != "rules_first" and row["severity"] != "critical":
+                noise = v.get("category") == "noise" and v.get("confidence", 0) >= s.ai_noise_confidence
+                if noise or (mode == "ai_first" and v.get("exact")):
+                    mute = "ai_noise"
+        out.append((row, mute))
+    if mode != "rules_first" and verdicts:
+        for (svc, m), v in verdicts.items():
+            if (svc, m) in flagged_keys or not v.get("anomalous") or v.get("confidence", 0) < s.ai_min_confidence:
+                continue
+            match = closed[(closed["service"] == svc) & (closed["bucket_start"] == m)]
+            if match.empty:
+                continue
+            row = {k: _clean(x) for k, x in match.iloc[0].to_dict().items()}
+            row.update(reasons="ai_detected", severity=v.get("severity") if v.get("severity") in ("warning", "critical")
+                       else "warning", source="ai", ai=dict(v, exact=True))
+            out.append((row, None))
+    out.sort(key=lambda rm: rm[0]["bucket_start"])
+    return out
+
+
 def run_detection(s: Settings, now: Optional[float] = None,
                   lookback_seconds: Optional[float] = None) -> dict:
     """Score all buckets, persist new anomalies and fire alerts for them.
@@ -111,26 +168,36 @@ def run_detection(s: Settings, now: Optional[float] = None,
     scored = scored_buckets(s, lookback_seconds)
     if scored.empty:
         return {"buckets_scored": 0, "anomalies_found": 0, "new_anomalies": [], "alerts": []}
-    flagged = scored[(scored["is_anomaly"]) & (scored["bucket_start"] + s.bucket_seconds <= now)]
+    closed = scored[scored["bucket_start"] + s.bucket_seconds <= now]
+    flagged = closed[closed["is_anomaly"]]
+
+    # AI layer: analyse the onset minute of each interesting stretch (bounded, cached per minute).
+    ai_results = ai.analyse(scored, ai.choose_minutes(scored, now, s), s)
+    verdicts = ai.latest_verdicts(s, since=float(scored["bucket_start"].min())) if s.openrouter_api_key else {}
+    decisions = decide(closed, flagged, verdicts, s)
 
     new_anoms, sent = [], []
     with connect(s.db_path) as conn:
-        for row in flagged.sort_values("bucket_start").to_dict("records"):
-            row = {k: _clean(v) for k, v in row.items()}
+        for row, mute in decisions:
             tops = _top_errors(conn, row["service"], row["bucket_start"], row["bucket_start"] + s.bucket_seconds)
-            row["explanation"] = explain(row, tops)
+            row["explanation"] = explain(row, tops) if row["reasons"] != "ai_detected" else ""
+            v = row.get("ai")
+            if v and v.get("anomalous") and v.get("probable_cause"):
+                row["explanation"] = (f"AI ({v.get('category')}, confidence {v.get('confidence', 0):.0%}): "
+                                      f"{v['probable_cause']}" + (" | Rules: " + row["explanation"] if row["explanation"] else ""))
             cur = conn.execute(
                 "INSERT OR IGNORE INTO anomalies(service, bucket_start, requests, errors, error_rate, "
-                "p95_latency_ms, error_z, latency_z, p_value, iforest_score, reasons, severity, explanation, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "p95_latency_ms, error_z, latency_z, p_value, iforest_score, reasons, severity, explanation, "
+                "source, ai, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (row["service"], row["bucket_start"], row["requests"], row["errors"], row["error_rate"],
                  row["p95_latency_ms"], row["error_z"], row["latency_z"], row["p_value"], row["iforest_score"],
-                 row["reasons"], row["severity"], row["explanation"], time.time()))
+                 row["reasons"], row["severity"], row["explanation"], row["source"],
+                 json.dumps(v) if v else None, time.time()))
             if cur.rowcount == 0:
                 continue  # already known; never double-alert
             row["id"] = cur.lastrowid
             new_anoms.append(row)
-            sent.append(alerts.dispatch(conn, row, s))
+            sent.append(alerts.dispatch(conn, row, s, mute_reason=mute))
     # Anomalies + their pending alerts are committed together above. Now send what's due; failures
     # are retried later by the background worker, never by sleeping here.
     delivery = alerts.deliver_due(s) if any(a["status"] == "pending" for a in sent) else {}
@@ -145,10 +212,12 @@ def run_detection(s: Settings, now: Optional[float] = None,
                       "attempts": f.get("attempts", 0), "error": f.get("error")})
     return {
         "delivery": delivery,
+        "ai": {"enabled": bool(s.openrouter_api_key), "decision_mode": s.ai_decision_mode,
+               "minutes_analysed": sorted(ai_results)},
         "buckets_scored": int(len(scored)),
         "anomalies_found": int(len(flagged)),
         "new_anomalies": [{k: row[k] for k in ("id", "service", "bucket_start", "severity", "reasons",
-                                                "error_rate", "p95_latency_ms", "explanation")}
+                                                "error_rate", "p95_latency_ms", "explanation", "source")}
                           for row in new_anoms],
         "alerts": [{k: a[k] for k in ("alert_id", "status", "http_status", "attempts", "error")}
                    for a in sent],

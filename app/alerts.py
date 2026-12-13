@@ -58,7 +58,20 @@ def build_payload(anomaly: dict, s: Settings) -> dict:
         "summary": anomaly.get("explanation") or "",
         "dashboard_url": f"{s.public_url}/?service={anomaly['service']}",
         "anomaly_id": anomaly.get("id"),
+        "source": anomaly.get("source", "rules"),
+        "ai": _ai_block(anomaly.get("ai")),
     }
+
+
+def _ai_block(ai) -> dict | None:
+    """The AI analyst's opinion, if it gave one. Kept separate from the rule metrics on purpose:
+    receivers can route on the numbers and show the narrative to humans."""
+    if not ai:
+        return None
+    if isinstance(ai, str):
+        ai = json.loads(ai)
+    return {k: ai.get(k) for k in ("model", "anomalous", "severity", "confidence", "category",
+                                   "probable_cause", "correlated_services")}
 
 
 ACTIVE = ("pending", "delivered")  # alerts that count for cooldown; a dead alert doesn't
@@ -90,7 +103,7 @@ def _escalation(conn: sqlite3.Connection, service: str, bucket_start: float, sev
     return row is None
 
 
-def dispatch(conn: sqlite3.Connection, anomaly: dict, s: Settings) -> dict:
+def dispatch(conn: sqlite3.Connection, anomaly: dict, s: Settings, mute_reason: str | None = None) -> dict:
     """Decide whether an anomaly should alert and, if so, enqueue it in the outbox.
 
     No network I/O happens here. The alert row is written in the caller's transaction, i.e. the
@@ -102,13 +115,16 @@ def dispatch(conn: sqlite3.Connection, anomaly: dict, s: Settings) -> dict:
     target = s.webhook_url or INTERNAL_TARGET
     suppressed = _in_cooldown(conn, anomaly["service"], anomaly["bucket_start"], s) and not _escalation(
         conn, anomaly["service"], anomaly["bucket_start"], anomaly["severity"], s)
+    reason = "cooldown" if suppressed else None
+    if mute_reason and not suppressed:
+        suppressed, reason = True, mute_reason
     now = time.time()
     status = "suppressed" if suppressed else "pending"
     cur = conn.execute(
         "INSERT INTO alerts(anomaly_id, alert_uid, service, severity, bucket_start, target, payload, status, "
         "http_status, attempts, error, next_attempt_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (anomaly.get("id"), payload["alert_uid"], anomaly["service"], anomaly["severity"],
-         anomaly["bucket_start"], target, body, status, None, 0, "cooldown" if suppressed else None,
+         anomaly["bucket_start"], target, body, status, None, 0, reason,
          None if suppressed else now, now),
     )
     return {"alert_id": cur.lastrowid, "status": status, "payload": payload}
