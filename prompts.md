@@ -148,3 +148,19 @@ MVP guard from now on. Before any change, check it against these requirements: p
 polish, seasonality, API auth, Postgres, scaling, more ingestion formats, real receivers, AI eval
 set, AI cost tuning, ai_first hardening), each with one line on why. Remaining in scope: a live
 OpenRouter check (AI logic), the public GitHub repo and the deck. No code changed.
+
+---
+
+## Prompt 10 · 2026-12-13 10:19 UTC
+
+```
+i have tested the changes, AI mode is working fine.
+```
+
+**Agent outcome:** Reviewed the reviewer's live screenshot (model `openai/gpt-oss-120b`, 8 calls, $0.0057).
+The live OpenRouter path works end to end: rules + AI alerts with AI causes, and AI-only alerts delivered.
+Flagged the issues: the two AI-only payments alerts (09:50, 10:03) land on minutes where the simulator injected
+no incident, so against the simulator's ground truth they are false positives; some categories are wrong
+(inventory deadlocks labelled `traffic_surge`, DB pool exhaustion labelled `other`). Saved the screenshot as
+`docs/dashboard-ai-live.png` for the README and deck. Proposed tightening the AI-only alerts and left the
+decision to the reviewer.
