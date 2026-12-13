@@ -74,3 +74,16 @@ Run `npx skills use "https://github.com/wondelai/skills" --skill "system-design"
 Measured capacity: ingest 31.7k ev/s; detection 3.0 s/run at 428k events/day, so detection and
 the dashboard re-scoring are the bottleneck. Honest score 3/10, with a roadmap to 9/10.
 No code changes.
+
+---
+
+## Prompt 5 · 2026-12-13 08:51 UTC
+
+```
+Okay, I have gone through the architectural diagram, high level design that looks solid for the MVP. Few things I wanted to highlight. Number one is we are doing the detection, that is rereading all raw logs, right, for 24 hours, and that is going to increase our cost with volume. That's something we definitely need to fix, right? Which you also mentioned. Second thing, what I do not see in the architecture is that what happens if alert is generated but we fail to deliver as a via webhook, right? So do we have retry mechanism in place? If yes, how many times? Then another thing is anomalies, right? I think let's take a step back here. For figuring out anomalies, I see all it's a statistic space, which is z score and all. So what we need is, let's do a quick search or a web and see what does industry follows, and we'll pick only top 3 metrics, and that is something we will track. And we also need the AI layer, which ingests the logs and figure out the anomalies. So basically we will have two layers. One is a AI layer, another is a uh, the fixed rule based. So fixed rule based is one which would be a fallback mechanism in case we don't have AI layer which does the analysis for us. Let's prepare a plan for this, and we'll work on these components step by step. /plan
+```
+
+**Agent outcome:** Researched the Golden Signals and RED method; wrote `docs/PLAN-v0.3.md`
+(rollups, RED rule layer, Claude AI layer with guardrails and fallback, transactional alert
+outbox, cost table). Pushed back on sending raw logs to the LLM and on rules being only a
+fallback. No code changes.
