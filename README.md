@@ -12,6 +12,8 @@ agent under human architectural direction; see [`prompts.md`](prompts.md) for th
 
 ![dashboard](docs/dashboard.png)
 
+Alert delivery states (delivered, retrying, dead with replay): [`docs/dashboard-delivery.png`](docs/dashboard-delivery.png).
+
 ---
 
 ## Quick start (about 2 minutes)
@@ -53,7 +55,7 @@ curl -X POST http://localhost:8000/ingest -H "Content-Type: application/json" -d
 ### Run the tests
 
 ```bash
-pytest -q          # 90 tests: ingestion contract, rollups, detector accuracy, alerting, API end-to-end
+pytest -q          # 106 tests: ingestion contract, rollups, detector accuracy, alert outbox, AI layer (mocked), API end-to-end
 ```
 
 ---
@@ -62,28 +64,34 @@ pytest -q          # 90 tests: ingestion contract, rollups, detector accuracy, a
 
 ```mermaid
 flowchart LR
-    A[Log sources<br/>JSON · text · nginx] -->|POST /ingest| B[Parser<br/>normalise + classify]
-    B --> C[(SQLite<br/>logs)]
-    C --> D[Bucketizer<br/>per service · per minute]
-    D --> E[Detector]
-    E -->|z-score + binomial test| F{Anomaly?}
-    E -->|IsolationForest| F
-    F -->|yes| G[(anomalies)]
-    G --> H[Alert dispatcher<br/>cooldown · escalation · HMAC · retries]
+    A[Log sources<br/>JSON events · text · nginx] -->|POST /ingest| B[Ingestion + parser<br/>validate · dedup · limits]
+    B -->|one transaction| C[(SQLite<br/>logs + metrics_minute<br/>RED rollups)]
+    C --> D[Rule layer<br/>z-score + binomial<br/>+ IsolationForest]
+    D -->|onset minutes only| AI[AI layer · OpenRouter<br/>compact evidence → JSON verdict<br/>guardrails · budget · breaker]
+    D --> F{Decision engine<br/>rules_first · hybrid · ai_first}
+    AI -->|category · cause · confidence| F
+    F -->|anomaly + alert, one transaction| G[(anomalies<br/>alerts outbox · ai_runs)]
+    G --> H[Delivery worker<br/>HMAC · 1 + 3 retries · dead letter]
     H -->|POST signed JSON| I[Webhook<br/>built-in sink or any URL]
-    H --> J[(alerts audit)]
-    C & G & J --> K[Read API] --> L[Dashboard]
+    C & G --> K[Read API] --> L[Dashboard]
 ```
+
+Pre-rendered: [`docs/diagrams/architecture-current.png`](docs/diagrams/architecture-current.png).
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) is the earlier design review (v0.1) that led to
+the rollups, outbox and AI layer; [`docs/PLAN-v0.3.md`](docs/PLAN-v0.3.md) is the plan they were
+built from, and [`docs/ROADMAP.md`](docs/ROADMAP.md) lists deferred work.
 
 | Module | Responsibility |
 |---|---|
-| `app/parser.py` | Auto-detects JSON lines, plain-text (`TS LEVEL [service] msg k=v`) and nginx/Apache combined logs. Normalises timestamp (UTC), service, level, HTTP status and latency. A line is an **error** if the level is ERROR/CRITICAL/FATAL or the status is 5xx. 4xx is deliberately *not* counted, because a client error isn't our outage. |
-| `app/db.py` | SQLite schema: `logs`, `anomalies`, `alerts`, `webhook_inbox`. WAL mode. |
-| `app/detector.py` | Bucketizing and the detection logic (below). |
-| `app/alerts.py` | Webhook payload, HMAC-SHA256 signing, delivery with retries/backoff, cooldown and escalation. |
 | `app/ingest.py` | Ingestion contract: body decoding, limits, per-event validation, dedup, transactional storage. |
-| `app/pipeline.py` | Orchestration: detect → persist → alert. Idempotent, with a single-flight detection guard. |
-| `app/main.py` | FastAPI app and dashboard serving. |
+| `app/parser.py` | Auto-detects JSON lines, plain-text (`TS LEVEL [service] msg k=v`) and nginx/Apache combined logs. Normalises timestamp (UTC), service, level, HTTP status and latency. A line is an **error** if the level is ERROR/CRITICAL/FATAL or the status is 5xx. 4xx is deliberately *not* counted, because a client error isn't our outage. |
+| `app/rollups.py` | Per-service, per-minute RED rollups (`metrics_minute`) updated at ingest, with a latency histogram for p95. |
+| `app/detector.py` | Rule layer: rolling z-scores, binomial test, traffic drop/surge, IsolationForest, severity and explanations. |
+| `app/ai.py` | AI layer: builds compact evidence, calls OpenRouter with a strict JSON schema, validates the verdict, circuit breaker and daily budget, `ai_runs` audit. |
+| `app/pipeline.py` | Orchestration: rules → AI → decision engine (`decide`) → persist anomaly + alert. Single-flight detection guard and retention. |
+| `app/alerts.py` | Webhook payload (with `source` and `ai` block), HMAC-SHA256 signing, cooldown/escalation, transactional outbox and retrying delivery worker. |
+| `app/db.py` | SQLite schema: `logs`, `metrics_minute`, `anomalies`, `alerts`, `ai_runs`, `webhook_inbox`. WAL mode, forward migrations. |
+| `app/main.py` | FastAPI app, read APIs, `/ai/status`, dashboard serving. |
 | `app/simulator.py` | Synthetic multi-service traffic with injectable incidents. |
 
 ## Ingestion API (component 1)
@@ -183,7 +191,7 @@ Every anomaly gets a **plain-English explanation** built from the evidence, for 
 | Incidents detected | 3 / 3 (payments outage, inventory deadlocks, auth latency regression) |
 | False-positive anomalies outside incident windows | 0 |
 | Alerts delivered | 3–4 (one per incident, plus an occasional warning→critical escalation) instead of 16–19 (one per anomalous minute) |
-| Detection run time | ~1 s for 720 buckets |
+| Detection run time | ~120 ms per run (reads rollups, not raw logs) |
 
 ## The AI layer (OpenRouter)
 
@@ -191,7 +199,7 @@ The rule layer above is fast, free and explainable, but it only knows numbers. T
 judgement: *what kind* of incident this is, whether several services share one cause, and whether
 a borderline blip is worth a page. It runs through the **OpenRouter Python SDK**
 (`openrouter.OpenRouter().chat.send(...)`), so the model is one env var
-(`OBSERVER_AI_MODEL`, default `anthropic/claude-opus-5.5`).
+(`OBSERVER_AI_MODEL`, default `openai/gpt-oss-120b`).
 
 **What the model sees: compact evidence, never raw logs.** One call covers every service for one
 minute (`app/ai.py: build_evidence`), about 2–3k tokens whatever the log volume:
@@ -211,8 +219,8 @@ deployment_regression, capacity_saturation, traffic_loss, …, noise), `probable
 rules fired or a metric is suspicious (z ≥ 2, above the floors, and binomial p < 1%), at most
 `OBSERVER_AI_MAX_CALLS_PER_RUN` (4) per run, and never twice for the same minute. A verdict also
 covers the next 10 minutes of the same incident. Measured on 3 h of simulated traffic: ~3 calls on
-clean traffic, ~6 with three incidents. At Opus 5.5 prices (~$0.02/call) that is well under
-$1/day instead of ~$26/day for one call per minute. A hard daily cap
+clean traffic, ~6 with three incidents. In the live run with `openai/gpt-oss-120b`, 8 calls cost
+$0.0057 in total (under $0.001 per call). A hard daily cap
 (`OBSERVER_AI_DAILY_BUDGET_USD`, $5) stops calls when reached.
 
 **Guardrails: the AI never gets the last word on facts.** `validate()` drops services that aren't
@@ -238,8 +246,7 @@ dashboard has an "AI analyst" tile, and each alert shows a `rules` / `AI only` /
 Webhook payloads carry `source` and an `ai` block (model, category, probable_cause, confidence,
 correlated_services).
 
-The AI path is covered by 16 tests with a mocked OpenRouter client and was verified live by the
-reviewer against OpenRouter (`openai/gpt-oss-120b`: 8 calls for $0.006). See Known limitations.
+The AI path is covered by 16 tests with a mocked OpenRouter client and was verified live against OpenRouter (`openai/gpt-oss-120b`: 8 calls for $0.006). See Known limitations.
 
 ![dashboard with AI on](docs/dashboard-ai-live.png)
 
@@ -289,8 +296,8 @@ Example payload:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/ingest` | Ingest logs (`text/plain` body, or JSON `{"lines": [...], "default_service": "..."}`). Runs detection unless `?detect=false`. |
-| POST | `/detect` | Run detection over the last 24h of log time and alert on new anomalies |
+| POST | `/ingest?detect=async\|sync\|off` | Ingest logs. Primary contract: JSON `{"events": [...]}`; `{"lines": [...]}`, NDJSON and `text/plain` are best effort. Detection runs after the response (`async`, default), inline with the result in the response (`sync`), or not at all (`off`). |
+| POST | `/detect` | Run detection over the last 3 h of rollups and alert on new anomalies |
 | POST | `/simulate` | Demo: reset, generate logs with incidents, ingest and detect |
 | POST | `/admin/reset` | Wipe all data |
 | GET | `/services` | Per-service health over the last 15 min (status, health score, error %, p95) |
@@ -300,6 +307,8 @@ Example payload:
 | POST | `/alerts/{id}/retry` | Replay a dead alert |
 | POST | `/webhook/sink` | Example receiver that verifies the signature |
 | GET | `/webhook/inbox` | What the sink received |
+| GET | `/ai/status` | AI layer state (active, disabled, circuit_open, budget_exceeded), model, decision mode, calls and cost in 24 h |
+| GET | `/ai/runs` | Recent AI calls: latency, tokens, cost, validated verdicts |
 | GET | `/health` | Liveness |
 | GET | `/` | Dashboard |
 
@@ -321,7 +330,7 @@ Example payload:
 | `WEBHOOK_RETRY_BACKOFF` | `30,120,600` | Seconds before retry 1, 2, 3 |
 | `OBSERVER_IFOREST_CONTAMINATION` | `0.02` | IsolationForest outlier share |
 | `OPENROUTER_API_KEY` | *(empty → AI off)* | Enables the AI layer |
-| `OBSERVER_AI_MODEL` | `anthropic/claude-opus-5.5` | Any OpenRouter model slug |
+| `OBSERVER_AI_MODEL` | `openai/gpt-oss-120b` | Any OpenRouter model slug |
 | `OBSERVER_DECISION_MODE` | `rules_first` | `hybrid`, `ai_first` or `rules_first` |
 | `OBSERVER_AI_DAILY_BUDGET_USD` | `5` | Stop calling the AI after this spend in 24 h |
 | `OBSERVER_AI_MAX_CALLS_PER_RUN` | `4` | Parallel AI calls per detection run |

@@ -120,7 +120,7 @@ async def ingest(request: Request, background: BackgroundTasks,
 
 @app.post("/detect", tags=["detect"])
 def detect():
-    """Run anomaly detection over the last 24h of log time and alert on new anomalies."""
+    """Run anomaly detection over the last 3 h of rollups and alert on new anomalies."""
     return run_detection(get_settings())
 
 

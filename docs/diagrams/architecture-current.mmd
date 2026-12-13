@@ -1,0 +1,11 @@
+flowchart LR
+    A[Log sources<br/>JSON events · text · nginx] -->|POST /ingest| B[Ingestion + parser<br/>validate · dedup · limits]
+    B -->|one transaction| C[(SQLite<br/>logs + metrics_minute<br/>RED rollups)]
+    C --> D[Rule layer<br/>z-score + binomial<br/>+ IsolationForest]
+    D -->|onset minutes only| AI[AI layer · OpenRouter<br/>compact evidence → JSON verdict<br/>guardrails · budget · breaker]
+    D --> F{Decision engine<br/>rules_first · hybrid · ai_first}
+    AI -->|category · cause · confidence| F
+    F -->|anomaly + alert, one transaction| G[(anomalies<br/>alerts outbox · ai_runs)]
+    G --> H[Delivery worker<br/>HMAC · 1 + 3 retries · dead letter]
+    H -->|POST signed JSON| I[Webhook<br/>built-in sink or any URL]
+    C & G --> K[Read API] --> L[Dashboard]

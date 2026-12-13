@@ -177,3 +177,18 @@ All right. Yes. I think let's stop the further development here. No more tighten
 (the AI annotates and can't raise or mute alerts), with a test that proves it. Added a "Known limitations"
 section to the README (DB pool outage labelled `other`, deadlocks labelled `traffic_surge`, two AI-only alerts on
 background noise) and a ROADMAP line for tightening the AI. 106 tests.
+
+---
+
+## Prompt 12 · 2026-12-13 10:37 UTC
+
+```
+Okay, I've gone through the README which you have given, but I think there are a couple of things which are uh, mislabeled or missing. If you look at the test count, which says 90 tests, but I believe we have more. And API table, right? Ingest row says like detect equal to false, but I believe the contract we have uses async, sync and off. Three modes are allowed, right? And please update the diagram and module table with respect to the AI. I don't see the AI layer which is added there. And we are using the GPT OSS 120 billion, not the Claude Opus. So please update the model name. And the section which says verified live by the reviewer, you can simply say verified live. Okay. And make sure the links for architecture MD and roadmap MD and the two dashboard images are available. Once we have these fixes in place, we are going to push it to GitHub.
+```
+
+**Agent outcome:** README fixed: test count 106; `/ingest` row documents `detect=async|sync|off` and the
+`{"events": [...]}` contract; `/detect` lookback corrected from 24 h to 3 h (a second stale claim found while
+checking); `/ai/status` and `/ai/runs` added; architecture diagram redrawn with rollups, the AI layer, the
+decision engine and the outbox (also rendered to `docs/diagrams/architecture-current.png`); module table now
+lists `rollups.py` and `ai.py`; default model changed to `openai/gpt-oss-120b` in code and docs with the measured
+cost; "verified live"; stale "~1 s detection" line corrected to ~120 ms. All 8 relative links checked and present.

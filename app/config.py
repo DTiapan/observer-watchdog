@@ -58,7 +58,7 @@ class Settings:
     max_future_skew_seconds: int = field(default_factory=lambda: _i("OBSERVER_MAX_FUTURE_SKEW_SECONDS", 300))
     # AI layer (OpenRouter). No key -> AI disabled, rules decide alone.
     openrouter_api_key: str = field(default_factory=lambda: os.getenv("OPENROUTER_API_KEY", ""))
-    ai_model: str = field(default_factory=lambda: os.getenv("OBSERVER_AI_MODEL", "anthropic/claude-opus-5.5"))
+    ai_model: str = field(default_factory=lambda: os.getenv("OBSERVER_AI_MODEL", "openai/gpt-oss-120b"))
     ai_timeout_seconds: float = field(default_factory=lambda: _f("OBSERVER_AI_TIMEOUT", 30))
     ai_max_tokens: int = field(default_factory=lambda: _i("OBSERVER_AI_MAX_TOKENS", 2000))
     ai_max_calls_per_run: int = field(default_factory=lambda: _i("OBSERVER_AI_MAX_CALLS_PER_RUN", 4))
