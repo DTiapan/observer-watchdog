@@ -135,3 +135,16 @@ needs rule evidence, circuit breaker, daily budget cap; any failure falls back t
 modes hybrid (default) / ai_first / rules_first; critical rule hits are never muted. `/ai/status`,
 `/ai/runs`, dashboard AI tile and source badges, `ai` block in webhook payloads. 105 tests (AI mocked;
 openrouter.ai is not reachable from the build container, so no live call was made).
+
+---
+
+## Prompt 9 · 2026-12-13 09:40 UTC
+
+```
+MVP guard from now on. Before any change, check it against these requirements: parse logs, detect error spikes with AI logic, simulated webhook alert, health-trend dashboard, free database, API-first, README and deck. If a change isn't needed for one of them, don't build it. Add it to docs/ROADMAP.md with one line on why it's deferred, and tell me you did. Only fix bugs that break the demo flow. Remind me if I ask for something outside this. Update prompts.md and report Elapsed Time.
+```
+
+**Agent outcome:** Adopted the MVP guard. Created `docs/ROADMAP.md` with 10 deferred items (Step 4
+polish, seasonality, API auth, Postgres, scaling, more ingestion formats, real receivers, AI eval
+set, AI cost tuning, ai_first hardening), each with one line on why. Remaining in scope: a live
+OpenRouter check (AI logic), the public GitHub repo and the deck. No code changed.
