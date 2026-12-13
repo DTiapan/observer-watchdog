@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
+import pandas as pd
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,7 +21,8 @@ from . import alerts as alerts_mod
 from .config import get_settings
 from .db import connect, init_db, reset
 from .ingest import IngestError, decode_body, ingest_items
-from .pipeline import ingest_lines, run_detection, run_detection_guarded, scored_buckets
+from . import rollups
+from .pipeline import ingest_lines, run_detection, run_detection_guarded
 from .simulator import default_incidents, generate
 
 STATIC = Path(__file__).parent / "static"
@@ -142,51 +144,92 @@ def health():
     return {"status": "ok", "logs": n, "webhook_target": s.webhook_url or alerts_mod.INTERNAL_TARGET}
 
 
+def _anomaly_index(conn, start: float, service: Optional[str] = None) -> dict:
+    q = "SELECT service, bucket_start, severity, reasons, source FROM anomalies WHERE bucket_start >= ?"
+    params: list = [start]
+    if service:
+        q += " AND service = ?"
+        params.append(service)
+    return {(r["service"], r["bucket_start"]): dict(r) for r in conn.execute(q, params)}
+
+
+def _health(requests: int, error_rate: float, p95: Optional[float], base_p95: Optional[float],
+            anomaly: Optional[dict]) -> Optional[float]:
+    if requests == 0:
+        return 0.0 if anomaly and "traffic_drop" in (anomaly.get("reasons") or "") else None
+    lat_pen = 0.0
+    if p95 and base_p95:
+        lat_pen = min(30.0, max(0.0, (p95 / base_p95 - 1.0) * 15.0))
+    h = max(0.0, 100.0 - min(70.0, error_rate * 200.0) - lat_pen)
+    if anomaly and "traffic_drop" in (anomaly.get("reasons") or ""):
+        h = min(h, 40.0)
+    return round(h, 1)
+
+
+def _read_window(minutes: int, service: Optional[str] = None):
+    """RED buckets from rollups joined with STORED anomalies: reads never re-run detection."""
+    s = get_settings()
+    with connect(s.db_path) as conn:
+        df = rollups.load(conn, s.bucket_seconds, minutes * 60, service)
+        # Hide the minute that is still filling up: a half-counted minute looks like a traffic drop.
+        df = df[df["bucket_start"] + s.bucket_seconds <= time.time()]
+        anoms = _anomaly_index(conn, float(df["bucket_start"].min()) if not df.empty else 0.0, service)
+    return s, df, anoms
+
+
 @app.get("/services", tags=["metrics"])
 def services(window_minutes: int = Query(15, ge=1, le=1440)):
-    """Current health per service, computed over the last `window_minutes` of log time."""
-    s = get_settings()
-    df = scored_buckets(s)
+    """Current RED health per service over the last `window_minutes` (rollups + stored anomalies)."""
+    s, df, anoms = _read_window(max(window_minutes, 60))
     if df.empty:
         return []
     cutoff = df["bucket_start"].max() - window_minutes * 60
     out = []
-    with connect(s.db_path) as conn:
-        for svc, part in df.groupby("service"):
-            recent = part[part["bucket_start"] > cutoff]
-            req, err = int(recent["requests"].sum()), int(recent["errors"].sum())
-            open_anoms = conn.execute(
-                "SELECT COUNT(*), MAX(CASE severity WHEN 'critical' THEN 2 ELSE 1 END) FROM anomalies "
-                "WHERE service=? AND bucket_start > ?", (svc, cutoff)).fetchone()
-            health = recent["health"].dropna()
-            sev = {2: "critical", 1: "warning"}.get(open_anoms[1] or 0, "healthy")
-            out.append({
-                "service": svc, "requests": req, "errors": err,
-                "error_rate": err / req if req else 0.0,
-                "p95_latency_ms": None if recent["p95_latency_ms"].dropna().empty
-                else float(recent["p95_latency_ms"].dropna().iloc[-1]),
-                "health": round(float(health.mean()), 1) if not health.empty else None,
-                "anomalies": int(open_anoms[0]), "status": sev,
-            })
+    for svc, part in df.groupby("service"):
+        base_p95 = part["p95_latency_ms"].median()
+        recent = part[part["bucket_start"] > cutoff]
+        req, err = int(recent["requests"].sum()), int(recent["errors"].sum())
+        found = [anoms[(svc, b)] for b in recent["bucket_start"] if (svc, b) in anoms]
+        sev = "critical" if any(a["severity"] == "critical" for a in found) else \
+            "warning" if found else "healthy"
+        healths = [h for h in (_health(int(r.requests), float(r.error_rate),
+                                       None if pd.isna(r.p95_latency_ms) else float(r.p95_latency_ms),
+                                       None if pd.isna(base_p95) else float(base_p95),
+                                       anoms.get((svc, r.bucket_start)))
+                               for r in recent.itertuples()) if h is not None]
+        lat = recent["p95_latency_ms"].dropna()
+        out.append({
+            "service": svc, "requests": req, "errors": err,
+            "rate_per_min": round(req / max(1, len(recent)), 1),
+            "error_rate": err / req if req else 0.0,
+            "p95_latency_ms": None if lat.empty else float(lat.iloc[-1]),
+            "health": round(sum(healths) / len(healths), 1) if healths else None,
+            "anomalies": len(found), "status": sev,
+        })
     return sorted(out, key=lambda r: r["service"])
 
 
 @app.get("/metrics/timeseries", tags=["metrics"])
 def timeseries(service: Optional[str] = None, minutes: int = Query(180, ge=5, le=1440)):
-    """Per-bucket metrics and detector output for charts.
-
-    Scoring always uses the same 24h lookback as /detect, then trims to the requested range, so
-    the chart's anomaly markers match what the detector alerted on."""
-    s = get_settings()
-    df = scored_buckets(s, service=service)
+    """Per-minute RED metrics (Rate, Errors, Duration) with stored anomaly markers."""
+    s, df, anoms = _read_window(minutes, service)
     if df.empty:
-        return {"buckets": []}
-    df = df[df["bucket_start"] > df["bucket_start"].max() - minutes * 60]
-    keep = ["service", "bucket_start", "requests", "errors", "error_rate", "p95_latency_ms", "error_z",
-            "latency_z", "p_value", "baseline_error_rate", "baseline_p95_ms", "iforest_score",
-            "is_anomaly", "reasons", "severity", "health"]
-    df = df[keep].astype(object).where(df[keep].notna(), None)
-    return {"bucket_seconds": s.bucket_seconds, "buckets": df.to_dict("records")}
+        return {"bucket_seconds": s.bucket_seconds, "buckets": []}
+    base = df.groupby("service")["p95_latency_ms"].median().to_dict()
+    out = []
+    for r in df.itertuples():
+        a = anoms.get((r.service, r.bucket_start))
+        p95 = None if pd.isna(r.p95_latency_ms) else float(r.p95_latency_ms)
+        b = base.get(r.service)
+        out.append({
+            "service": r.service, "bucket_start": float(r.bucket_start), "requests": int(r.requests),
+            "errors": int(r.errors), "error_rate": float(r.error_rate), "p95_latency_ms": p95,
+            "is_anomaly": a is not None, "severity": a["severity"] if a else None,
+            "reasons": a["reasons"] if a else "", "source": a["source"] if a else None,
+            "health": _health(int(r.requests), float(r.error_rate), p95,
+                              None if b is None or pd.isna(b) else float(b), a),
+        })
+    return {"bucket_seconds": s.bucket_seconds, "buckets": out}
 
 
 @app.get("/anomalies", tags=["metrics"])

@@ -21,6 +21,16 @@ CREATE TABLE IF NOT EXISTS logs (
     ingested_at REAL
 );
 
+CREATE TABLE IF NOT EXISTS metrics_minute (      -- RED rollups; detection reads only this
+    service     TEXT    NOT NULL,
+    minute      REAL    NOT NULL,           -- bucket start, epoch seconds
+    requests    INTEGER NOT NULL,           -- Rate
+    errors      INTEGER NOT NULL,           -- Errors
+    lat_hist    TEXT    NOT NULL,           -- Duration: sparse log-scale histogram (JSON)
+    PRIMARY KEY (service, minute)
+);
+CREATE INDEX IF NOT EXISTS ix_metrics_minute ON metrics_minute(minute);
+
 CREATE TABLE IF NOT EXISTS anomalies (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     service         TEXT NOT NULL,
@@ -36,6 +46,7 @@ CREATE TABLE IF NOT EXISTS anomalies (
     reasons         TEXT NOT NULL,          -- comma-separated
     severity        TEXT NOT NULL,          -- warning | critical
     explanation     TEXT,
+    source          TEXT NOT NULL DEFAULT 'rules',   -- rules | ai | both
     created_at      REAL NOT NULL,
     UNIQUE(service, bucket_start)
 );
@@ -72,7 +83,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_logs_event_hash ON logs(event_hash);
 """
 
 # Columns added after v1. A tiny forward-only migration so existing databases keep working.
-MIGRATIONS = {"logs": {"event_hash": "TEXT", "ingested_at": "REAL"}}
+MIGRATIONS = {"logs": {"event_hash": "TEXT", "ingested_at": "REAL"},
+              "anomalies": {"source": "TEXT NOT NULL DEFAULT 'rules'"}}
 
 
 def init_db(path: str) -> None:
@@ -86,6 +98,12 @@ def init_db(path: str) -> None:
                 if col not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         conn.executescript(INDEXES)
+        # Backfill rollups once for databases created before they existed.
+        has_logs = conn.execute("SELECT 1 FROM logs LIMIT 1").fetchone()
+        has_rollups = conn.execute("SELECT 1 FROM metrics_minute LIMIT 1").fetchone()
+        if has_logs and not has_rollups:
+            from .rollups import rebuild
+            rebuild(conn)
 
 
 @contextmanager
@@ -106,5 +124,5 @@ def connect(path: str) -> Iterator[sqlite3.Connection]:
 
 def reset(path: str) -> None:
     with connect(path) as conn:
-        for t in ("logs", "anomalies", "alerts", "webhook_inbox"):
+        for t in ("logs", "metrics_minute", "anomalies", "alerts", "webhook_inbox"):
             conn.execute(f"DELETE FROM {t}")

@@ -105,3 +105,28 @@ def test_generator_slices_share_one_incident_timeline():
     sliced = generate(T0 + 660, T0 + 720, inc, seed=2, origin_ts=T0)
     assert any('"payments"' in l and '"ERROR"' in l for l in sliced)
     assert whole  # sanity
+
+
+def test_traffic_drop_and_surge(settings):
+    rows = []
+    for i in range(60):
+        req = 100
+        if i == 40:
+            req = 5            # drop to 5% of baseline -> critical
+        if i == 50:
+            req = 400          # 4x surge -> warning
+        rows.append(("svc", T0 + 60 * i, req, 1, 1 / req, 100.0))
+    out = score_buckets(_buckets(rows), settings)
+    assert "traffic_drop" in out.iloc[40]["reasons"] and out.iloc[40]["severity"] == "critical"
+    assert "traffic_surge" in out.iloc[50]["reasons"] and out.iloc[50]["severity"] == "warning"
+    assert out["is_anomaly"].sum() == 2
+
+
+def test_low_traffic_service_caught_by_3_minute_window(settings):
+    """30 req/min with 2 errors (6.7%) for 3 minutes: no single minute is significant
+    (binomial p ~ 1e-2), the 3-minute window is (p ~ 1e-5)."""
+    overrides = {50: {"errors": 2}, 51: {"errors": 2}, 52: {"errors": 2}}
+    out = score_buckets(_series(n=60, requests=30, base_errors=0.15, overrides=overrides, seed=2), settings)
+    assert not out.iloc[50]["is_anomaly"] and not out.iloc[51]["is_anomaly"]
+    assert out.iloc[52]["is_anomaly"] and "error_rate_spike_3m" in out.iloc[52]["reasons"]
+    assert not out.iloc[:50]["is_anomaly"].any()

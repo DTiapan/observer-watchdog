@@ -53,7 +53,7 @@ curl -X POST http://localhost:8000/ingest -H "Content-Type: application/json" -d
 ### Run the tests
 
 ```bash
-pytest -q          # 74 tests: ingestion contract, parser, detector accuracy, alerting, API end-to-end
+pytest -q          # 84 tests: ingestion contract, rollups, detector accuracy, alerting, API end-to-end
 ```
 
 ---
@@ -137,8 +137,20 @@ one runs at a time.
 
 ## How the detection ("AI logic") works
 
-Logs are aggregated per service into 1-minute buckets: requests, errors, error rate and p95 latency.
-Three signals are combined:
+Detection tracks the industry-standard **RED** metrics per service per minute: **Rate**
+(requests/min), **Errors** (error rate) and **Duration** (p95 latency). These come from a
+`metrics_minute` **rollup table** that ingestion updates in the same transaction as the raw insert,
+so detection and the dashboard never re-read raw logs. A detection run scores the last 3 hours of
+rollups, which takes about 120 ms whether that's 50k or 700k log lines.
+
+| Rule | Fires when |
+|---|---|
+| Error spike | error-rate z ≥ 3.5 **and** binomial p < 1e-4 **and** rate ≥ 5% (single minute, or a 3-minute window for low-traffic services) |
+| Latency spike | p95 z ≥ 3.5 and p95 ≥ 300 ms |
+| Traffic drop | requests ≤ 30% of baseline (baseline ≥ 20 req/min). ≤ 10% is critical, which catches a service that has gone silent. |
+| Traffic surge | requests ≥ 3× baseline |
+
+The signals behind the rules:
 
 1. **Anomaly-aware rolling z-score.** Each bucket's error rate and p95 latency are compared with
    the mean and standard deviation of the previous 30 *non-anomalous* buckets. Leaving out anomalous
@@ -243,13 +255,11 @@ Example payload:
 
 * **SQLite instead of Postgres**: free, zero-setup, and plenty for one node at demo scale.
   `db.py` is the only module that touches SQL, so swapping in Postgres is a contained change.
-* **Detection recomputes over the last 24h on each run** (~1 s at this scale). That's simple and
-  correct, but at millions of lines per day you'd keep incremental per-bucket aggregates instead.
-* **IsolationForest is refitted on every run** and isn't persisted. That's fine here, but it doesn't
-  scale and it can shift slightly as new data arrives.
+* **p95 comes from a log-scale histogram** (within 5% of the exact nearest-rank value), not exact.
+* **IsolationForest is cached in memory** and refitted at most every 15 min of log time. A restart
+  refits it. It's scheduled to be replaced by the Claude AI layer (see `docs/PLAN-v0.3.md`).
 * **No seasonality model.** The baseline is the last 30 minutes, so a regular daily peak that's
   steeper than that window could alert. Next step: weekly/daily seasonal baselines (e.g. STL).
-* **Traffic drops to zero aren't alerted yet.** A silent service is an outage signal worth adding.
 * **Explanations are deterministic templates, not an LLM.** That's a deliberate choice: they're
   reproducible, free and can't hallucinate. An optional LLM summary could sit on top of the same
   evidence.

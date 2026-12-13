@@ -49,7 +49,7 @@
   .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
   .tile .label { color: var(--text-secondary); font-size: 12px; }
   .tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
-  .charts { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); margin-bottom: 14px; }
+  .charts { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); margin-bottom: 14px; }
   .chart-box { position: relative; height: 260px; margin-top: 8px; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
@@ -96,12 +96,17 @@
 
   <div class="grid charts">
     <div class="card">
-      <h2>Error rate per minute</h2>
+      <h2>Rate: requests per minute</h2>
+      <div class="sub">Traffic volume. A sudden drop (service silent) or surge is flagged.</div>
+      <div class="chart-box"><canvas id="cRate" aria-label="Request rate chart" role="img"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Errors: error rate per minute</h2>
       <div class="sub">5xx / ERROR-level share of requests. Ringed points are detected anomalies.</div>
       <div class="chart-box"><canvas id="cErr" aria-label="Error rate chart" role="img"></canvas></div>
     </div>
     <div class="card">
-      <h2>p95 latency per minute (ms)</h2>
+      <h2>Duration: p95 latency per minute</h2>
       <div class="sub">Same anomaly markers. Separate chart on purpose: different units, one axis each.</div>
       <div class="chart-box"><canvas id="cLat" aria-label="Latency chart" role="img"></canvas></div>
     </div>
@@ -112,7 +117,7 @@
       <h2>Service health</h2>
       <div class="sub">Last 15 minutes of log time. Health 0–100 = error rate + latency regression.</div>
       <table id="tSvc"><thead><tr><th>Service</th><th>Status</th><th class="num">Health</th>
-        <th class="num">Err %</th><th class="num">p95 ms</th></tr></thead><tbody></tbody></table>
+        <th class="num">Req/min</th><th class="num">Err %</th><th class="num">p95 ms</th></tr></thead><tbody></tbody></table>
     </div>
     <div class="card">
       <h2>Alert feed</h2>
@@ -213,7 +218,7 @@ async function refresh() {
     const labelsTs = [...new Set(b.map(x => x.bucket_start))].sort((a, c) => a - c);
     const shown = svc ? [svc] : services.filter(s => b.some(x => x.service === s));
     const labels = labelsTs.map(fmtTime);
-    for (const [key, field] of [['err', 'error_rate'], ['lat', 'p95_latency_ms']]) {
+    for (const [key, field] of [['rate', 'requests'], ['err', 'error_rate'], ['lat', 'p95_latency_ms']]) {
       charts[key].data.labels = labels;
       charts[key].data.datasets = datasetsFor(b, labelsTs, field, shown);
       charts[key].update();
@@ -228,8 +233,8 @@ async function refresh() {
     $('tSvc').querySelector('tbody').innerHTML = svcs.map(s => `<tr>
       <td><span class="swatch" style="background:${colorFor(s.service)}"></span>${esc(s.service)}</td>
       <td>${badge(s.status)}</td><td class="num">${s.health ?? '–'}</td>
-      <td class="num">${pct(s.error_rate)}</td><td class="num">${s.p95_latency_ms == null ? '–' : Math.round(s.p95_latency_ms)}</td></tr>`).join('')
-      || '<tr><td colspan="5" class="muted">No data yet. Click “Generate demo data” or POST /ingest.</td></tr>';
+      <td class="num">${s.rate_per_min ?? '–'}</td><td class="num">${pct(s.error_rate)}</td><td class="num">${s.p95_latency_ms == null ? '–' : Math.round(s.p95_latency_ms)}</td></tr>`).join('')
+      || '<tr><td colspan="6" class="muted">No data yet. Click “Generate demo data” or POST /ingest.</td></tr>';
 
     $('tAlerts').querySelector('tbody').innerHTML = alerts.map(a => `<tr>
       <td>${fmtTime(a.bucket_start)}</td><td>${esc(a.service)}</td><td>${badge(a.severity)}</td>
@@ -259,6 +264,7 @@ function applyThemeToCharts() {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  charts.rate = buildChart($('cRate'), 'Requests', (v) => Math.round(v) + '/min');
   charts.err = buildChart($('cErr'), 'Error rate', (v) => (v * 100).toFixed(0) + '%');
   charts.lat = buildChart($('cLat'), 'p95 latency', (v) => Math.round(v) + ' ms');
   const q = new URLSearchParams(location.search).get('service');

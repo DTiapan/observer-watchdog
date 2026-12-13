@@ -22,6 +22,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
+from . import rollups
 from .config import Settings
 from .db import connect
 from .parser import LogRecord, ParseError, parse_event, parse_line
@@ -153,20 +154,20 @@ def validate(items: Iterable[Any], kind: str, default_service: str, s: Settings,
 
 # ------------------------------------------------------------------ storage
 def store(records: list[LogRecord], s: Settings) -> tuple[int, int]:
-    """Insert records, skipping duplicates. Returns (inserted, duplicates). One transaction."""
+    """Insert records, skipping duplicates, and fold the inserted ones into the per-minute rollups.
+    Returns (inserted, duplicates). Raw rows and rollups commit together or not at all."""
     if not records:
         return 0, 0
     now = time.time()
-    rows = [r.as_row() + (now,) for r in records]
+    sql = ("INSERT OR IGNORE INTO logs(ts, service, level, status, latency_ms, message, is_error, fmt, "
+           "event_hash, ingested_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
     try:
         with connect(s.db_path) as conn:
-            cur = conn.executemany(
-                "INSERT OR IGNORE INTO logs(ts, service, level, status, latency_ms, message, is_error, fmt, "
-                "event_hash, ingested_at) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
-            inserted = cur.rowcount
+            inserted = [r for r in records if conn.execute(sql, r.as_row() + (now,)).rowcount]
+            rollups.apply(conn, inserted, s.bucket_seconds)
     except sqlite3.OperationalError as exc:  # locked / disk full / read-only
         raise IngestError(503, f"storage unavailable, retry later ({exc})") from exc
-    return inserted, len(records) - inserted
+    return len(inserted), len(records) - len(inserted)
 
 
 def ingest_items(items: list[Any], kind: str, default_service: str, s: Settings,

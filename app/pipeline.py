@@ -1,4 +1,4 @@
-"""Orchestration: ingest -> store -> bucketize -> detect -> persist anomalies -> alert."""
+"""Orchestration: rollups -> detect -> persist anomalies -> alert, plus retention."""
 from __future__ import annotations
 
 import logging
@@ -12,7 +12,8 @@ import pandas as pd
 from . import alerts
 from .config import Settings
 from .db import connect
-from .detector import bucketize, explain, score_buckets
+from . import rollups
+from .detector import explain, score_buckets
 from .ingest import ingest_items
 
 log = logging.getLogger("observer")
@@ -40,6 +41,10 @@ def run_detection_guarded(s: Settings) -> dict:
             return result
         try:
             _detect_rerun.clear()
+            global _last_purge
+            if time.time() - _last_purge > 3600:
+                purge_old_data(s)
+                _last_purge = time.time()
             result = run_detection(s)
         except Exception:  # noqa: BLE001 - background job must not die silently
             log.exception("detection run failed")
@@ -50,30 +55,30 @@ def run_detection_guarded(s: Settings) -> dict:
             return result
 
 
-def load_logs(s: Settings, lookback_seconds: Optional[float] = None,
-              service: Optional[str] = None) -> pd.DataFrame:
-    """Load the columns detection needs. Lookback is relative to the newest log, not wall clock,
-    so replayed historical files work the same as live data."""
-    with connect(s.db_path) as conn:
-        max_ts = conn.execute("SELECT MAX(ts) FROM logs").fetchone()[0]
-        if max_ts is None:
-            return pd.DataFrame(columns=["ts", "service", "is_error", "latency_ms"])
-        q = "SELECT ts, service, is_error, latency_ms FROM logs WHERE 1=1"
-        params: list = []
-        if lookback_seconds:
-            q += " AND ts >= ?"
-            params.append(max_ts - lookback_seconds)
-        if service:
-            q += " AND service = ?"
-            params.append(service)
-        df = pd.read_sql_query(q, conn, params=params)
-    df["latency_ms"] = pd.to_numeric(df["latency_ms"], errors="coerce")
-    return df
-
-
-def scored_buckets(s: Settings, lookback_seconds: Optional[float] = 24 * 3600,
+def scored_buckets(s: Settings, lookback_seconds: Optional[float] = None,
                    service: Optional[str] = None) -> pd.DataFrame:
-    return score_buckets(bucketize(load_logs(s, lookback_seconds, service), s.bucket_seconds), s)
+    """Score per-minute RED buckets read from the rollup table (never from raw logs).
+
+    Cost depends on services x minutes in the lookback, not on log volume."""
+    lookback = lookback_seconds or s.detect_lookback_minutes * 60
+    with connect(s.db_path) as conn:
+        buckets = rollups.load(conn, s.bucket_seconds, lookback, service)
+    return score_buckets(buckets, s)
+
+
+_last_purge = 0.0
+
+
+def purge_old_data(s: Settings, now: Optional[float] = None) -> dict:
+    """Retention: raw logs live as long as ingestion accepts them (7 days by default); rollups,
+    anomalies and alerts are kept 30 days. Cheap, indexed deletes."""
+    now = time.time() if now is None else now
+    with connect(s.db_path) as conn:
+        logs = conn.execute("DELETE FROM logs WHERE ts < ?", (now - s.max_event_age_seconds,)).rowcount \
+            if s.max_event_age_seconds else 0
+        cutoff = now - 30 * 86400
+        roll = conn.execute("DELETE FROM metrics_minute WHERE minute < ?", (cutoff,)).rowcount
+    return {"logs": logs, "rollups": roll}
 
 
 def _top_errors(conn, service: str, start: float, end: float) -> list[tuple[str, int]]:
@@ -96,7 +101,7 @@ def _clean(v):
 
 
 def run_detection(s: Settings, now: Optional[float] = None,
-                  lookback_seconds: Optional[float] = 24 * 3600) -> dict:
+                  lookback_seconds: Optional[float] = None) -> dict:
     """Score all buckets, persist new anomalies and fire alerts for them.
 
     The bucket that is still filling up (its end is in the future) is skipped, otherwise a live

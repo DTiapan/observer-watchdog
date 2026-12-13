@@ -33,6 +33,12 @@ class Settings:
     # Floor on the baseline standard deviation, so a perfectly flat baseline doesn't give z=inf.
     min_std_error_rate: float = field(default_factory=lambda: _f("OBSERVER_MIN_STD_ERROR_RATE", 0.01))
     min_std_latency_ms: float = field(default_factory=lambda: _f("OBSERVER_MIN_STD_LATENCY_MS", 15))
+    # Rate (traffic) rules
+    min_baseline_rate: float = field(default_factory=lambda: _f("OBSERVER_MIN_BASELINE_RATE", 20))
+    traffic_drop_ratio: float = field(default_factory=lambda: _f("OBSERVER_TRAFFIC_DROP_RATIO", 0.3))
+    traffic_surge_factor: float = field(default_factory=lambda: _f("OBSERVER_TRAFFIC_SURGE_FACTOR", 3.0))
+    # Minutes of rollups scored per detection run (baseline warm-up + recent history).
+    detect_lookback_minutes: int = field(default_factory=lambda: _i("OBSERVER_DETECT_LOOKBACK_MINUTES", 180))
     # IsolationForest
     iforest_contamination: float = field(default_factory=lambda: _f("OBSERVER_IFOREST_CONTAMINATION", 0.02))
     iforest_min_buckets: int = field(default_factory=lambda: _i("OBSERVER_IFOREST_MIN_BUCKETS", 30))
