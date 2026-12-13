@@ -1,0 +1,30 @@
+sequenceDiagram
+  autonumber
+  participant C as Client
+  participant API as POST /ingest (event loop)
+  participant W as Worker thread
+  participant DB as SQLite
+  participant D as Detector (background)
+  participant A as Alert dispatcher
+  participant H as Webhook receiver
+
+  C->>API: JSON body (≤5 MB, ≤10k events)
+  API->>API: stream body, enforce size limit (413)
+  API->>W: run_in_threadpool(decode + validate + store)
+  W->>W: decode (400/415/422), per-event validation,<br/>timestamp window, warnings
+  W->>DB: INSERT OR IGNORE (one transaction) → accepted / duplicates
+  W-->>API: IngestResult
+  API-->>C: 200 partial-success report (or 422 if nothing usable)
+  API->>D: background task (coalesced if one is running)
+  D->>DB: load last 24h logs (relative to newest event)
+  D->>D: per service-minute buckets → z-score, binomial p,<br/>IsolationForest → anomaly? severity
+  D->>DB: INSERT OR IGNORE anomaly (UNIQUE service+minute)
+  alt new anomaly
+    D->>A: dispatch(anomaly)
+    A->>DB: cooldown / escalation check
+    alt not suppressed
+      A->>H: POST signed JSON (3 tries, backoff)
+      H-->>A: 2xx / error
+    end
+    A->>DB: alert row (delivered / failed / suppressed)
+  end

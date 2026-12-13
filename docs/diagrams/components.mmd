@@ -1,0 +1,28 @@
+flowchart LR
+  subgraph Clients
+    SH["Log shippers / scripts<br/>ingest_file.py · stream_logs.py"]
+    UI["Browser dashboard"]
+  end
+  subgraph OBS["Observer process · FastAPI + uvicorn · single node"]
+    ING["Ingestion<br/>ingest.py + parser.py<br/>validate · dedup · limits"]
+    BG[["Background task<br/>single-flight detection"]]
+    DET["Detector<br/>bucketize → z-score + binomial<br/>+ IsolationForest"]
+    ALR["Alert dispatcher<br/>cooldown · escalation<br/>HMAC · retries"]
+    RD["Read API<br/>/services · /metrics/timeseries<br/>/anomalies · /alerts"]
+    SINK["Webhook sink<br/>/webhook/sink"]
+  end
+  DB[("SQLite · WAL<br/>logs · anomalies<br/>alerts · webhook_inbox")]
+  EXT["External webhook<br/>Slack / PagerDuty stand-in"]
+
+  SH -- "POST /ingest (JSON events)" --> ING
+  ING -- "1 transaction, INSERT OR IGNORE" --> DB
+  ING -. "after response" .-> BG --> DET
+  DET -- "reads last 24h raw logs" --> DB
+  DET -- "new anomalies" --> ALR
+  ALR -- "anomaly + alert rows" --> DB
+  ALR -- "signed POST" --> EXT
+  ALR -- "default: in-process" --> SINK
+  SINK --> DB
+  UI -- "poll every 10s" --> RD
+  RD --> DB
+  RD -. "re-scores on every poll ⚠" .-> DET

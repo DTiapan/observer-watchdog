@@ -1,0 +1,52 @@
+erDiagram
+  LOGS {
+    int id PK
+    real ts "epoch seconds UTC"
+    text service
+    text level
+    int status "nullable"
+    real latency_ms "nullable"
+    text message
+    int is_error
+    text fmt "json | text | clf"
+    text event_hash UK "dedup key"
+    real ingested_at
+  }
+  ANOMALIES {
+    int id PK
+    text service "UK with bucket_start"
+    real bucket_start "UK with service"
+    int requests
+    int errors
+    real error_rate
+    real p95_latency_ms
+    real error_z
+    real latency_z
+    real p_value
+    real iforest_score
+    text reasons
+    text severity "warning | critical"
+    text explanation
+  }
+  ALERTS {
+    int id PK
+    int anomaly_id FK "declared, not enforced"
+    text service
+    text severity
+    real bucket_start
+    text target
+    text payload "JSON"
+    text status "delivered | failed | suppressed"
+    int http_status
+    int attempts
+    text error
+  }
+  WEBHOOK_INBOX {
+    int id PK
+    real received_at
+    int signature_ok
+    text payload "JSON, carries anomaly_id"
+  }
+  LOGS }o..o{ ANOMALIES : "aggregated into (implicit: service + minute)"
+  ANOMALIES ||--o{ ALERTS : "triggers"
+  ALERTS ||..o| WEBHOOK_INBOX : "received as (no FK)"

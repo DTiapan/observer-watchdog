@@ -58,3 +58,19 @@ per-event validation with partial success, required + range-checked timestamps, 
 detection moved off the request path (fixes the event-loop freeze). 45 new tests (74 total).
 Found and fixed a dedup flaw during testing: hashing normalised fields dropped ~120 real nginx
 requests per 54k lines, so the hash now uses the original event.
+
+---
+
+## Prompt 4 · 2026-12-13 08:39 UTC
+
+```
+I think we should also have the system design related skill, which will help us to basically steer the development of this MVP. Install this skill, then we will move on to the next component. So basically, what I'm looking at is once you install this skill, we should have the end-to-end architecture mapped. I know that you already figured out most of the things, but I want to see those first, how things are flowing, and we'll go back to the component by component improvement.
+
+Run `npx skills use "https://github.com/wondelai/skills" --skill "system-design"` and follow the generated skill instructions now. Read its complete output, redirecting it to a temporary file first if necessary. Resolve relative paths from the supporting-files directory it provides.
+```
+
+**Agent outcome:** Ran the skill (four-step framework + 8-row Quick Diagnostic) and wrote
+`docs/ARCHITECTURE.md` with rendered diagrams (components, ingest-to-alert sequence, data model).
+Measured capacity: ingest 31.7k ev/s; detection 3.0 s/run at 428k events/day, so detection and
+the dashboard re-scoring are the bottleneck. Honest score 3/10, with a roadmap to 9/10.
+No code changes.
