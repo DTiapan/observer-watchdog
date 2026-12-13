@@ -206,3 +206,39 @@ variables win; skipped under pytest so a real key can't make tests call a paid A
 (committed template: OpenRouter key, model `openai/gpt-oss-120b`, decision mode, budget, webhook, DB) and a
 local `.env` (git-ignored, key left empty). Caught and fixed a bug before shipping: an inline comment on the
 key line would have been read as the key itself. README quick start and Configuration updated. 106 tests.
+
+---
+
+## Prompt 14 · 2026-12-13 11:08 UTC
+
+```
+Yeah, let's go ahead and I would say push the project to the GitHub. I do already have the GitHub added.
+```
+
+**Agent outcome:** The agent's session can't create repositories, so it asked the reviewer to create an empty
+public repo `observer-watchdog`.
+
+---
+
+## Prompt 15 · 2026-12-13 11:09 UTC
+
+```
+…or create a new repository on the command line
+
+echo "# observer-watchdog" >> README.md
+git init
+git add README.md
+git commit -m "first commit"
+git branch -M main
+git remote add origin https://github.com/DTiapan/observer-watchdog.git
+git push -u origin main
+
+…or push an existing repository from the command line
+
+git remote add origin https://github.com/DTiapan/observer-watchdog.git
+git branch -M main
+git push -u origin main
+```
+
+**Agent outcome:** Used the "push an existing repository" path: pushed `main` with the full commit history to
+https://github.com/DTiapan/observer-watchdog (public). Verified `.env` and database files are not in the repo.
