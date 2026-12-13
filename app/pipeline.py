@@ -1,6 +1,8 @@
 """Orchestration: ingest -> store -> bucketize -> detect -> persist anomalies -> alert."""
 from __future__ import annotations
 
+import logging
+import threading
 import time
 from typing import Iterable, Optional
 
@@ -11,23 +13,41 @@ from . import alerts
 from .config import Settings
 from .db import connect
 from .detector import bucketize, explain, score_buckets
-from .parser import LogRecord, parse_lines
+from .ingest import ingest_items
+
+log = logging.getLogger("observer")
 
 
 def ingest_lines(lines: Iterable[str], s: Settings, default_service: str = "unknown") -> dict:
-    records, errors = parse_lines(lines, default_service)
-    store_records(records, s)
-    return {"accepted": len(records), "rejected": len(errors),
-            "errors": [{"line": n, "reason": r} for n, r in errors[:20]]}
+    """In-process ingestion of raw lines (used by /simulate and scripts). Same validation and
+    dedup as the HTTP path, but no per-request size limits."""
+    items = [line for line in lines if line and line.strip()]
+    return ingest_items(items, "lines", default_service, s).to_dict()
 
 
-def store_records(records: list[LogRecord], s: Settings) -> None:
-    if not records:
-        return
-    with connect(s.db_path) as conn:
-        conn.executemany(
-            "INSERT INTO logs(ts, service, level, status, latency_ms, message, is_error, fmt) "
-            "VALUES (?,?,?,?,?,?,?,?)", [r.as_row() for r in records])
+_detect_lock = threading.Lock()
+_detect_rerun = threading.Event()
+
+
+def run_detection_guarded(s: Settings) -> dict:
+    """Run detection, but never two at once. If a run is already in progress, flag a re-run
+    and return immediately: the running thread loops once more so the new data is covered.
+    Errors are logged, never raised, because this runs in the background after the response."""
+    result: dict = {"status": "coalesced"}
+    while True:
+        if not _detect_lock.acquire(blocking=False):
+            _detect_rerun.set()
+            return result
+        try:
+            _detect_rerun.clear()
+            result = run_detection(s)
+        except Exception:  # noqa: BLE001 - background job must not die silently
+            log.exception("detection run failed")
+            result = {"status": "error"}
+        finally:
+            _detect_lock.release()
+        if not _detect_rerun.is_set():
+            return result
 
 
 def load_logs(s: Settings, lookback_seconds: Optional[float] = None,

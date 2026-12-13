@@ -42,6 +42,11 @@ class Settings:
     webhook_timeout: float = field(default_factory=lambda: _f("WEBHOOK_TIMEOUT", 5))
     webhook_retries: int = field(default_factory=lambda: _i("WEBHOOK_RETRIES", 3))
     alert_cooldown_seconds: int = field(default_factory=lambda: _i("OBSERVER_ALERT_COOLDOWN_SECONDS", 600))
+    # Ingestion limits
+    max_body_bytes: int = field(default_factory=lambda: _i("OBSERVER_MAX_BODY_BYTES", 5 * 1024 * 1024))
+    max_events_per_request: int = field(default_factory=lambda: _i("OBSERVER_MAX_EVENTS", 10_000))
+    max_event_age_seconds: int = field(default_factory=lambda: _i("OBSERVER_MAX_EVENT_AGE_SECONDS", 7 * 24 * 3600))
+    max_future_skew_seconds: int = field(default_factory=lambda: _i("OBSERVER_MAX_FUTURE_SKEW_SECONDS", 300))
     public_url: str = field(default_factory=lambda: os.getenv("OBSERVER_PUBLIC_URL", "http://localhost:8000"))
 
 

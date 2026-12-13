@@ -16,10 +16,10 @@ CREATE TABLE IF NOT EXISTS logs (
     latency_ms  REAL,
     message     TEXT,
     is_error    INTEGER NOT NULL DEFAULT 0,
-    fmt         TEXT
+    fmt         TEXT,
+    event_hash  TEXT,                       -- dedup key (see LogRecord.fingerprint)
+    ingested_at REAL
 );
-CREATE INDEX IF NOT EXISTS ix_logs_service_ts ON logs(service, ts);
-CREATE INDEX IF NOT EXISTS ix_logs_ts ON logs(ts);
 
 CREATE TABLE IF NOT EXISTS anomalies (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,11 +65,27 @@ CREATE TABLE IF NOT EXISTS webhook_inbox (
 """
 
 
+INDEXES = """
+CREATE INDEX IF NOT EXISTS ix_logs_service_ts ON logs(service, ts);
+CREATE INDEX IF NOT EXISTS ix_logs_ts ON logs(ts);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_logs_event_hash ON logs(event_hash);
+"""
+
+# Columns added after v1. A tiny forward-only migration so existing databases keep working.
+MIGRATIONS = {"logs": {"event_hash": "TEXT", "ingested_at": "REAL"}}
+
+
 def init_db(path: str) -> None:
     if path != ":memory:":
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with connect(path) as conn:
         conn.executescript(SCHEMA)
+        for table, cols in MIGRATIONS.items():
+            have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        conn.executescript(INDEXES)
 
 
 @contextmanager

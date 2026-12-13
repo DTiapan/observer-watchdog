@@ -8,21 +8,22 @@ import json
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import alerts as alerts_mod
 from .config import get_settings
 from .db import connect, init_db, reset
-from .pipeline import ingest_lines, run_detection, scored_buckets
+from .ingest import IngestError, decode_body, ingest_items
+from .pipeline import ingest_lines, run_detection, run_detection_guarded, scored_buckets
 from .simulator import default_incidents, generate
 
 STATIC = Path(__file__).parent / "static"
-MAX_LINES_PER_REQUEST = 200_000
 
 
 @asynccontextmanager
@@ -41,11 +42,6 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
-class IngestBody(BaseModel):
-    lines: list[str] = Field(..., description="Raw log lines (JSON, plain text or nginx/apache format)")
-    default_service: str = Field("unknown", description="Service name for lines that don't carry one")
-
-
 class SimulateBody(BaseModel):
     minutes: int = Field(180, ge=10, le=24 * 60)
     incidents: bool = True
@@ -58,26 +54,56 @@ def _rows(conn, sql: str, params=()) -> list[dict]:
 
 
 # ---------------------------------------------------------------- ingest & detect
-@app.post("/ingest", tags=["ingest"])
-async def ingest(request: Request, detect: bool = True, default_service: str = "unknown"):
-    """Ingest logs. Send either JSON `{"lines": [...], "default_service": "..."}` or a raw
-    `text/plain` body with one log line per line. Detection runs afterwards unless `detect=false`."""
+@app.post("/ingest", tags=["ingest"], responses={
+    400: {"description": "Empty, non-UTF-8 or malformed JSON body"},
+    413: {"description": "Body or event count over the limit"},
+    415: {"description": "Unsupported Content-Type"},
+    422: {"description": "Wrong shape, empty list, or every event rejected"},
+    503: {"description": "Storage unavailable; safe to retry (ingest is idempotent)"}})
+async def ingest(request: Request, background: BackgroundTasks,
+                 detect: Literal["async", "sync", "off"] = "async", default_service: str = "unknown"):
+    """Ingest log events.
+
+    * `application/json`: `{"events": [{"timestamp": "...", "service": "...", "level": "...",
+      "status": 500, "latency_ms": 12.3, "message": "...", "event_id": "..."}], "default_service": "..."}`
+      or `{"lines": ["raw log line", ...]}`
+    * `application/x-ndjson` / `text/plain`: one log line per line.
+
+    Partial success: valid events are stored, invalid ones are listed in `errors`. Duplicates are
+    skipped, so retrying a request is safe. Detection runs after the response (`detect=async`),
+    inline (`sync`) or not at all (`off`)."""
     s = get_settings()
-    ctype = request.headers.get("content-type", "")
-    if ctype.startswith("application/json"):
-        try:
-            body = IngestBody(**json.loads(await request.body()))
-        except Exception as exc:  # pydantic or JSON error -> 422
-            raise HTTPException(422, f"invalid body: {exc}") from exc
-        lines, svc = body.lines, body.default_service
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > s.max_body_bytes:
+        return JSONResponse({"detail": f"body exceeds {s.max_body_bytes} bytes"}, status_code=413)
+    body = bytearray()
+    async for chunk in request.stream():  # enforce the limit even when Content-Length lies or is absent
+        body += chunk
+        if len(body) > s.max_body_bytes:
+            return JSONResponse({"detail": f"body exceeds {s.max_body_bytes} bytes"}, status_code=413)
+
+    def _work():
+        items, svc, kind = decode_body(bytes(body), request.headers.get("content-type", ""), s, default_service)
+        return ingest_items(items, kind, svc, s)
+
+    try:
+        result = await run_in_threadpool(_work)  # parsing + SQLite never block the event loop
+    except IngestError as exc:
+        headers = {"Retry-After": "5"} if exc.status_code == 503 else None
+        return JSONResponse({"detail": exc.message}, status_code=exc.status_code, headers=headers)
+
+    out = result.to_dict()
+    if result.accepted == 0 and result.duplicates == 0:
+        out["detection"] = "skipped"
+        return JSONResponse(out, status_code=422)  # nothing usable: make the client error loud
+    if result.accepted == 0 or detect == "off":
+        out["detection"] = "skipped"
+    elif detect == "sync":
+        out["detection"] = await run_in_threadpool(run_detection_guarded, s)
     else:
-        lines, svc = (await request.body()).decode("utf-8", errors="replace").splitlines(), default_service
-    if len(lines) > MAX_LINES_PER_REQUEST:
-        raise HTTPException(413, f"max {MAX_LINES_PER_REQUEST} lines per request")
-    result = ingest_lines(lines, s, svc)
-    if detect and result["accepted"]:
-        result["detection"] = run_detection(s)
-    return result
+        background.add_task(run_detection_guarded, s)
+        out["detection"] = "scheduled"
+    return out
 
 
 @app.post("/detect", tags=["detect"])

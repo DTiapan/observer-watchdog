@@ -45,10 +45,14 @@ def main() -> None:
         now = time.time()
         lines = generate(cursor, now, incidents, seed=seed, origin_ts=gen_start) if now > cursor else []
         seed += 1
-        r = client.post("/ingest", json={"lines": lines, "default_service": "api-gateway"})
+        r = client.post("/ingest", params={"detect": "sync"},
+                        json={"lines": lines, "default_service": "api-gateway"})
+        if r.status_code == 422:  # e.g. an empty slice; nothing to report
+            time.sleep(a.interval)
+            continue
         r.raise_for_status()
         body = r.json()
-        det = body.get("detection", {})
+        det = body.get("detection") if isinstance(body.get("detection"), dict) else {}
         sent = [x for x in det.get("alerts", []) if x["status"] == "delivered"]
         phase = "INCIDENT" if incidents and incidents[0].start_offset_min * 60 <= now - gen_start < \
             (incidents[0].start_offset_min + incidents[0].duration_min) * 60 else "normal"

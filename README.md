@@ -33,23 +33,25 @@ Interactive API docs (Swagger) are at **http://localhost:8000/docs**.
 ### Other ways to feed it
 
 ```bash
-# 1) Generate a log file, then ingest it as raw text (mixed JSON / plain text / nginx formats)
+# 1) Generate a log file (mixed JSON / plain text / nginx formats) and send it in batches
 python scripts/generate_logs.py --minutes 180 --out data/sample.log
-curl -X POST "http://localhost:8000/ingest?default_service=api-gateway" \
-     -H "Content-Type: text/plain" --data-binary @data/sample.log
+python scripts/ingest_file.py data/sample.log --default-service api-gateway
 
 # 2) Live mode: stream logs in real time; a payments outage starts after 2 minutes
 python scripts/stream_logs.py --incident-after 120
 
-# 3) Send a few lines as JSON
+# 3) Send structured JSON events (the primary contract). Use a recent timestamp:
+#    events older than 7 days or more than 5 min in the future are rejected.
 curl -X POST http://localhost:8000/ingest -H "Content-Type: application/json" -d '{
-  "lines": ["2026-12-13T08:00:01Z ERROR [payments] DB timeout status=500 latency_ms=812"]}'
+  "events": [{"timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%SZ)'", "service": "payments",
+              "level": "ERROR", "status": 500, "latency_ms": 812, "message": "DB timeout",
+              "event_id": "evt-001"}]}'
 ```
 
 ### Run the tests
 
 ```bash
-pytest -q          # 28 tests: parser, detector accuracy, alerting, API end-to-end
+pytest -q          # 74 tests: ingestion contract, parser, detector accuracy, alerting, API end-to-end
 ```
 
 ---
@@ -77,9 +79,59 @@ flowchart LR
 | `app/db.py` | SQLite schema: `logs`, `anomalies`, `alerts`, `webhook_inbox`. WAL mode. |
 | `app/detector.py` | Bucketizing and the detection logic (below). |
 | `app/alerts.py` | Webhook payload, HMAC-SHA256 signing, delivery with retries/backoff, cooldown and escalation. |
-| `app/pipeline.py` | Orchestration: ingest → detect → persist → alert. Idempotent. |
+| `app/ingest.py` | Ingestion contract: body decoding, limits, per-event validation, dedup, transactional storage. |
+| `app/pipeline.py` | Orchestration: detect → persist → alert. Idempotent, with a single-flight detection guard. |
 | `app/main.py` | FastAPI app and dashboard serving. |
 | `app/simulator.py` | Synthetic multi-service traffic with injectable incidents. |
+
+## Ingestion API (component 1)
+
+`POST /ingest` is the only write path. The **hardened contract is JSON events**:
+
+```json
+{"events": [{"timestamp": "2026-12-13T08:00:01Z", "service": "payments", "level": "ERROR",
+             "status": 500, "latency_ms": 812, "message": "DB timeout", "event_id": "evt-001"}],
+ "default_service": "payments"}
+```
+
+Also accepted, best-effort: `{"lines": ["raw line", ...]}` and `application/x-ndjson` /
+`text/plain` bodies with one line per log, in any supported format.
+
+| Field | Rule |
+|---|---|
+| `timestamp` (or `ts`, `time`, `@timestamp`) | **Required.** ISO-8601, or epoch in s/ms/µs/ns. Must be within the last 7 days and at most 5 min in the future. Never defaulted to "now", because a backfill without timestamps would land in one minute and look like a huge spike. |
+| `service` | Optional. Falls back to `default_service`. 64 characters maximum. |
+| `level`, `status`, `latency_ms` | Optional and lenient. An invalid value (status outside 100–599, negative latency, a non-string level) is dropped and reported as a warning, and the event is kept. |
+| `message` | Optional. Truncated to 2,000 characters, with a warning. |
+| `event_id` | Optional idempotency key. |
+
+**Behaviour**
+
+| Case | Result |
+|---|---|
+| Valid batch | `200` with `accepted`, `duplicates`, `rejected`, `request_id` |
+| Some events invalid | `200`, **partial success**: good events stored, bad ones listed in `errors` by index and reason |
+| Every event invalid | `422` with the same `errors` list |
+| Same event sent again (retry or replay) | Skipped and counted in `duplicates`. The key is `event_id` if present, otherwise a hash of the original event, so retries are safe. |
+| Empty / whitespace body, malformed JSON, not UTF-8 | `400` |
+| Wrong shape (`[]`, missing `events`, both `events` and `lines`, empty list) | `422` |
+| Body over 5 MB (checked while streaming, even without `Content-Length`) or over 10,000 events | `413`. Split the batch; `scripts/ingest_file.py` does this. |
+| Unsupported `Content-Type` | `415` |
+| Database locked or unavailable | `503` + `Retry-After: 5`. Nothing is half-written, because each request is one transaction. |
+
+Detection runs **after** the response by default (`detect=async`). Use `detect=sync` to get the
+detection result in the response, or `detect=off` for bulk loads. Parsing, storage and detection run
+in a worker thread and never block the server. Concurrent detection requests are coalesced, so only
+one runs at a time.
+
+**Known limits (accepted for the MVP)**
+* Two *genuinely identical* events (same raw line or JSON, no `event_id`) are treated as one.
+  That's only realistic for second-precision text logs from the same client.
+* Late events are accepted up to 7 days old, but a minute that was already scored is not re-alerted.
+* The text/nginx paths are best effort: they're parsed with regexes, and a line that doesn't match
+  is rejected rather than guessed.
+* No auth, rate limiting or per-service cardinality cap. There's no compression (`gzip`) support either.
+* Limits are per request, not per client. One client can still send many requests.
 
 ## How the detection ("AI logic") works
 
@@ -206,7 +258,7 @@ Example payload:
 
 ```
 app/          FastAPI app, parser, detector, alerts, pipeline, simulator, static dashboard
-scripts/      generate_logs.py (sample file), stream_logs.py (live demo)
+scripts/      generate_logs.py (sample file), ingest_file.py (batched upload), stream_logs.py (live demo)
 tests/        pytest suite
 prompts.md    full prompt audit log
 ```
