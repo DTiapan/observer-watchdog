@@ -192,3 +192,17 @@ checking); `/ai/status` and `/ai/runs` added; architecture diagram redrawn with 
 decision engine and the outbox (also rendered to `docs/diagrams/architecture-current.png`); module table now
 lists `rollups.py` and `ai.py`; default model changed to `openai/gpt-oss-120b` in code and docs with the measured
 cost; "verified live"; stale "~1 s detection" line corrected to ~120 ms. All 8 relative links checked and present.
+
+---
+
+## Prompt 13 · 2026-12-13 11:06 UTC
+
+```
+One more thing while going through the documentation and the files, I did not say env file. Uh, we need to load the variables from there, right? So create a one env and another is env.example on how to use it, and have the variables such as open router key and the model which we are going to use. And once we going to commit, we're going to have env added in git ignore. After this, we'll start with the ppt.
+```
+
+**Agent outcome:** Settings now load from `.env` in the project root via python-dotenv (real environment
+variables win; skipped under pytest so a real key can't make tests call a paid API). Added `.env.example`
+(committed template: OpenRouter key, model `openai/gpt-oss-120b`, decision mode, budget, webhook, DB) and a
+local `.env` (git-ignored, key left empty). Caught and fixed a bug before shipping: an inline comment on the
+key line would have been read as the key itself. README quick start and Configuration updated. 106 tests.

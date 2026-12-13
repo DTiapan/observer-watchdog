@@ -24,6 +24,7 @@ Requires Python 3.10+.
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env               # optional: add OPENROUTER_API_KEY to turn the AI layer on
 
 uvicorn app.main:app --port 8000
 ```
@@ -313,6 +314,16 @@ Example payload:
 | GET | `/` | Dashboard |
 
 ## Configuration (environment variables)
+
+Settings are read from the environment, and from a **`.env` file** in the project root if present
+(real environment variables win). Start from the template:
+
+```bash
+cp .env.example .env      # then paste your OPENROUTER_API_KEY into .env
+```
+
+`.env` is git-ignored so keys never get committed; `.env.example` is the documented template.
+The test suite ignores `.env`, so a real key can't trigger paid AI calls during `pytest`.
 
 | Variable | Default | Meaning |
 |---|---|---|

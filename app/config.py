@@ -2,7 +2,19 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # python-dotenv is optional; plain environment variables still work
+    load_dotenv = None
+
+# Load ./.env (project root) once. Real environment variables win over the file. Skipped under
+# pytest so a developer's real OpenRouter key can never make the test suite call a paid API.
+if load_dotenv and "pytest" not in sys.modules:
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
 
 def _f(name: str, default: float) -> float:

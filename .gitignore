@@ -5,3 +5,6 @@ data/*.db
 data/*.log
 data/*.jsonl
 .pytest_cache/
+
+# local secrets
+.env
