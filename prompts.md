@@ -103,3 +103,18 @@ traffic drop/surge rules, a 3-minute window for low-traffic services, a slow-bur
 an IsolationForest model cache, retention purge, and a Rate chart. Detection is 126 ms at 10x
 volume (was 3 s at 1x). 10-seed sweep: 30/30 incidents caught, 2 false-positive minutes.
 84 tests.
+
+---
+
+## Prompt 7 · 2026-12-13 09:12 UTC
+
+```
+Yeah, let's build that. Um, Make sure you have max three retry counts. That should be good enough.
+```
+
+**Agent outcome:** Built the alert outbox (read as 1 initial attempt + max 3 retries). The alert is
+enqueued in the same transaction as its anomaly; a background worker delivers it with 30 s / 2 min
+/ 10 min backoff (Retry-After honoured); network, 5xx, 408 and 429 are retried, other 4xx are
+permanent; then `dead` with a Replay endpoint and button. Stable X-Observer-Alert-Id for receiver
+dedup. Detection no longer sleeps on retries. Verified live: a flaky receiver delivered on retry,
+a down receiver went dead after 4 attempts, and replay worked. 90 tests.

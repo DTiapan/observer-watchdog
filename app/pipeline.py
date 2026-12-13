@@ -131,7 +131,20 @@ def run_detection(s: Settings, now: Optional[float] = None,
             row["id"] = cur.lastrowid
             new_anoms.append(row)
             sent.append(alerts.dispatch(conn, row, s))
+    # Anomalies + their pending alerts are committed together above. Now send what's due; failures
+    # are retried later by the background worker, never by sleeping here.
+    delivery = alerts.deliver_due(s) if any(a["status"] == "pending" for a in sent) else {}
+    if sent:
+        with connect(s.db_path) as conn:
+            final = {r["id"]: dict(r) for r in conn.execute(
+                f"SELECT id, status, http_status, attempts, error FROM alerts WHERE id IN "
+                f"({','.join('?' * len(sent))})", [a["alert_id"] for a in sent])}
+        for a in sent:
+            f = final.get(a["alert_id"], {})
+            a.update({"status": f.get("status", a["status"]), "http_status": f.get("http_status"),
+                      "attempts": f.get("attempts", 0), "error": f.get("error")})
     return {
+        "delivery": delivery,
         "buckets_scored": int(len(scored)),
         "anomalies_found": int(len(flagged)),
         "new_anomalies": [{k: row[k] for k in ("id", "service", "bucket_start", "severity", "reasons",

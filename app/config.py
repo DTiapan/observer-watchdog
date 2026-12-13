@@ -46,7 +46,10 @@ class Settings:
     webhook_url: str = field(default_factory=lambda: os.getenv("WEBHOOK_URL", ""))
     webhook_secret: str = field(default_factory=lambda: os.getenv("WEBHOOK_SECRET", "observer-dev-secret"))
     webhook_timeout: float = field(default_factory=lambda: _f("WEBHOOK_TIMEOUT", 5))
-    webhook_retries: int = field(default_factory=lambda: _i("WEBHOOK_RETRIES", 3))
+    # 1 initial attempt + at most this many retries, spaced by the backoff list (seconds).
+    webhook_max_retries: int = field(default_factory=lambda: _i("WEBHOOK_MAX_RETRIES", 3))
+    webhook_retry_backoff: str = field(default_factory=lambda: os.getenv("WEBHOOK_RETRY_BACKOFF", "30,120,600"))
+    delivery_interval_seconds: float = field(default_factory=lambda: _f("OBSERVER_DELIVERY_INTERVAL", 2.0))
     alert_cooldown_seconds: int = field(default_factory=lambda: _i("OBSERVER_ALERT_COOLDOWN_SECONDS", 600))
     # Ingestion limits
     max_body_bytes: int = field(default_factory=lambda: _i("OBSERVER_MAX_BODY_BYTES", 5 * 1024 * 1024))

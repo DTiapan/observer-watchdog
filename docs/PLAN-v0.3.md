@@ -1,6 +1,6 @@
 # Plan v0.3: RED metrics, two-layer detection (AI + rules), durable alert delivery
 
-Status: **Step 1 built** (rollups + RED rules). Steps 2–4 proposed. Steps are in build order, and each one ships with tests.
+Status: **Steps 1 and 2 built** (rollups + RED rules; alert outbox with max 3 retries). Steps 3–4 proposed. Steps are in build order, and each one ships with tests.
 
 ## 0. Answers to the review questions
 

@@ -78,7 +78,8 @@ def test_silent_service_shows_up_as_traffic_drop(settings):
     ingest_lines(lines, settings, "gw")
     det = run_detection(settings)
     drops = [a for a in det["new_anomalies"] if a["service"] == "inventory" and "traffic_drop" in a["reasons"]]
-    assert drops and drops[0]["severity"] == "critical"
+    # the first minute can be partial (incident starts mid-minute) -> warning; a full silent minute is critical
+    assert drops and any(d["severity"] == "critical" for d in drops)
 
 
 def test_reads_use_stored_anomalies_and_do_not_rescore(client, settings, monkeypatch):

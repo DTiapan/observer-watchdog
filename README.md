@@ -53,7 +53,7 @@ curl -X POST http://localhost:8000/ingest -H "Content-Type: application/json" -d
 ### Run the tests
 
 ```bash
-pytest -q          # 84 tests: ingestion contract, rollups, detector accuracy, alerting, API end-to-end
+pytest -q          # 90 tests: ingestion contract, rollups, detector accuracy, alerting, API end-to-end
 ```
 
 ---
@@ -192,10 +192,19 @@ Every anomaly gets a **plain-English explanation** built from the evidence, for 
   own `http://localhost:8000/webhook/sink`, `https://webhook.site/...`, or a Slack-compatible relay.
 * **Signed.** Header `X-Observer-Signature: sha256=<HMAC of body>` using `WEBHOOK_SECRET`. The sink
   rejects bad signatures with 401.
-* **Retries** with exponential backoff on network errors, 5xx and 429. No retries on other 4xx.
+* **Durable delivery (transactional outbox).** An alert is stored as `pending` in the **same
+  transaction** as its anomaly, so a crash can't leave an anomaly that never pages. A background
+  worker sends it straight away and keeps retrying. Detection never waits on the network.
+* **Retry policy: 1 attempt + max 3 retries** (`WEBHOOK_MAX_RETRIES=3`), spaced 30 s → 2 min →
+  10 min (`WEBHOOK_RETRY_BACKOFF`). A receiver's `Retry-After` wins if it's longer. Network errors,
+  5xx, 408 and 429 are retried. Any other 4xx is permanent.
+* **Dead letter.** After the last retry the alert becomes `dead`. It's shown on the dashboard with
+  a **Replay** button (`POST /alerts/{id}/retry`). A dead alert doesn't hold the cooldown, so if
+  the incident continues, the next anomalous minute opens a fresh alert.
+* **At-least-once.** Each alert has a stable `X-Observer-Alert-Id` (plus `X-Observer-Attempt`).
+  Receivers should dedupe on it, because a crash mid-send can cause one resend.
 * **Cooldown (10 min, in log time)** turns a multi-minute incident into one alert. A **critical**
   anomaly breaks through a cooldown that only covered warnings, which is escalation.
-  Using log time instead of wall-clock time means replayed files behave exactly like live traffic.
 * **Idempotent.** Anomalies are unique per (service, minute), so re-running detection never re-alerts.
 * **Audit trail.** Every alert, including suppressed ones, is stored in `alerts` with its payload,
   HTTP status, attempts and error.
@@ -229,7 +238,8 @@ Example payload:
 | GET | `/services` | Per-service health over the last 15 min (status, health score, error %, p95) |
 | GET | `/metrics/timeseries?service=&minutes=` | Per-minute metrics and detector output |
 | GET | `/anomalies` | Detected anomalies with explanations |
-| GET | `/alerts?include_suppressed=` | Alert delivery log |
+| GET | `/alerts?status=&include_suppressed=` | Alert outbox: pending (next retry), delivered, dead, suppressed |
+| POST | `/alerts/{id}/retry` | Replay a dead alert |
 | POST | `/webhook/sink` | Example receiver that verifies the signature |
 | GET | `/webhook/inbox` | What the sink received |
 | GET | `/health` | Liveness |
@@ -249,6 +259,8 @@ Example payload:
 | `OBSERVER_MIN_REQUESTS` | `10` | Minimum requests per bucket to score it |
 | `OBSERVER_MIN_LATENCY_MS` | `300` | p95 floor for latency spikes |
 | `OBSERVER_ALERT_COOLDOWN_SECONDS` | `600` | Alert cooldown per service |
+| `WEBHOOK_MAX_RETRIES` | `3` | Retries after the first attempt |
+| `WEBHOOK_RETRY_BACKOFF` | `30,120,600` | Seconds before retry 1, 2, 3 |
 | `OBSERVER_IFOREST_CONTAMINATION` | `0.02` | IsolationForest outlier share |
 
 ## Design decisions and honest limitations

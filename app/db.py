@@ -59,7 +59,11 @@ CREATE TABLE IF NOT EXISTS alerts (
     bucket_start    REAL NOT NULL,
     target          TEXT NOT NULL,
     payload         TEXT NOT NULL,
-    status          TEXT NOT NULL,          -- delivered | failed | suppressed
+    alert_uid       TEXT,                   -- stable id sent as X-Observer-Alert-Id (receiver dedup)
+    status          TEXT NOT NULL,          -- pending | delivered | dead | suppressed
+    next_attempt_at REAL,                   -- when the worker should try again (pending only)
+    last_attempt_at REAL,
+    delivered_at    REAL,
     http_status     INTEGER,
     attempts        INTEGER NOT NULL DEFAULT 0,
     error           TEXT,
@@ -80,11 +84,14 @@ INDEXES = """
 CREATE INDEX IF NOT EXISTS ix_logs_service_ts ON logs(service, ts);
 CREATE INDEX IF NOT EXISTS ix_logs_ts ON logs(ts);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_logs_event_hash ON logs(event_hash);
+CREATE INDEX IF NOT EXISTS ix_alerts_due ON alerts(status, next_attempt_at);
 """
 
 # Columns added after v1. A tiny forward-only migration so existing databases keep working.
 MIGRATIONS = {"logs": {"event_hash": "TEXT", "ingested_at": "REAL"},
-              "anomalies": {"source": "TEXT NOT NULL DEFAULT 'rules'"}}
+              "anomalies": {"source": "TEXT NOT NULL DEFAULT 'rules'"},
+              "alerts": {"alert_uid": "TEXT", "next_attempt_at": "REAL", "last_attempt_at": "REAL",
+                         "delivered_at": "REAL"}}
 
 
 def init_db(path: str) -> None:
@@ -101,6 +108,7 @@ def init_db(path: str) -> None:
         # Backfill rollups once for databases created before they existed.
         has_logs = conn.execute("SELECT 1 FROM logs LIMIT 1").fetchone()
         has_rollups = conn.execute("SELECT 1 FROM metrics_minute LIMIT 1").fetchone()
+        conn.execute("UPDATE alerts SET status='dead' WHERE status='failed'")  # v0.2 status name
         if has_logs and not has_rollups:
             from .rollups import rebuild
             rebuild(conn)

@@ -5,6 +5,7 @@ Run:  uvicorn app.main:app --reload     then open http://localhost:8000
 from __future__ import annotations
 
 import json
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,8 +31,16 @@ STATIC = Path(__file__).parent / "static"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db(get_settings().db_path)
+    s = get_settings()
+    init_db(s.db_path)
+    stop = threading.Event()
+    worker = threading.Thread(target=alerts_mod.worker_loop, name="alert-delivery", daemon=True,
+                              args=(get_settings, stop, s.delivery_interval_seconds))
+    worker.start()
     yield
+    stop.set()
+    alerts_mod.wakeup.set()
+    worker.join(timeout=5)
 
 
 app = FastAPI(
@@ -242,17 +251,34 @@ def anomalies(service: Optional[str] = None, limit: int = Query(100, le=1000)):
 
 
 @app.get("/alerts", tags=["alerts"])
-def list_alerts(include_suppressed: bool = False, limit: int = Query(100, le=1000)):
-    q = "SELECT id, anomaly_id, service, severity, bucket_start, target, status, http_status, attempts, " \
-        "error, created_at, payload FROM alerts"
-    if not include_suppressed:
-        q += " WHERE status != 'suppressed'"
+def list_alerts(include_suppressed: bool = False, status: Optional[str] = None,
+                limit: int = Query(100, le=1000)):
+    """Alert outbox: pending (with next retry time), delivered, dead (gave up), suppressed (cooldown)."""
+    q = ("SELECT id, alert_uid, anomaly_id, service, severity, bucket_start, target, status, http_status, "
+         "attempts, error, next_attempt_at, last_attempt_at, delivered_at, created_at, payload FROM alerts WHERE 1=1")
+    params: list = []
+    if status:
+        q += " AND status = ?"
+        params.append(status)
+    elif not include_suppressed:
+        q += " AND status != 'suppressed'"
     q += " ORDER BY bucket_start DESC LIMIT ?"
-    with connect(get_settings().db_path) as conn:
-        rows = _rows(conn, q, (limit,))
+    params.append(limit)
+    s = get_settings()
+    with connect(s.db_path) as conn:
+        rows = _rows(conn, q, params)
     for r in rows:
         r["payload"] = json.loads(r["payload"])
+        r["max_attempts"] = 1 + s.webhook_max_retries
     return rows
+
+
+@app.post("/alerts/{alert_id}/retry", tags=["alerts"])
+def retry_alert(alert_id: int):
+    """Replay a dead alert (fresh budget: 1 attempt + max retries)."""
+    if not alerts_mod.requeue(get_settings(), alert_id):
+        raise HTTPException(409, "only dead alerts can be replayed")
+    return {"requeued": alert_id}
 
 
 # ---------------------------------------------------------------- webhook sink (the "receiver")

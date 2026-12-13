@@ -91,7 +91,7 @@
     <div class="card tile"><div class="label">Requests (range)</div><div class="value" id="kReq">–</div></div>
     <div class="card tile"><div class="label">Error rate (range)</div><div class="value" id="kErr">–</div></div>
     <div class="card tile"><div class="label">Anomalous minutes</div><div class="value" id="kAnom">–</div></div>
-    <div class="card tile"><div class="label">Webhook alerts sent</div><div class="value" id="kAlerts">–</div></div>
+    <div class="card tile"><div class="label">Webhook alerts delivered</div><div class="value" id="kAlerts">–</div></div>
   </div>
 
   <div class="grid charts">
@@ -121,7 +121,7 @@
     </div>
     <div class="card">
       <h2>Alert feed</h2>
-      <div class="sub">Webhook deliveries (cooldown-suppressed repeats hidden). Newest first.</div>
+      <div class="sub">Webhook outbox: delivered, retrying (max 3 retries) or dead (replayable). Cooldown repeats hidden.</div>
       <table id="tAlerts"><thead><tr><th>Time (UTC)</th><th>Service</th><th>Severity</th><th>Why</th><th>Delivery</th></tr></thead><tbody></tbody></table>
     </div>
   </div>
@@ -153,6 +153,19 @@ async function api(path, opts) {
 function badge(status) {
   const s = status || 'healthy';
   return `<span class="badge"><span class="dot" style="background:var(${SEV[s]})"></span>${SEV_ICON[s]} ${s}</span>`;
+}
+
+function deliveryCell(a) {
+  if (a.status === 'delivered')
+    return `<span style="color:var(--good-text)">✓ ${a.http_status}</span>` +
+           (a.attempts > 1 ? `<div class="sub">after ${a.attempts} attempts</div>` : '');
+  if (a.status === 'pending') {
+    const when = a.next_attempt_at ? new Date(a.next_attempt_at * 1000).toISOString().slice(11, 19) : 'now';
+    return `<span class="badge">⏳ retrying</span><div class="sub">attempt ${a.attempts + 1}/${a.max_attempts} at ${when}` +
+           (a.error ? ` · last: ${esc(a.error)}` : '') + `</div>`;
+  }
+  return `<span class="badge" style="color:var(--critical)">✗ dead</span><div class="sub">${esc(a.error || '')} · ${a.attempts} attempts</div>` +
+         `<button class="replay" data-id="${a.id}">Replay</button>`;
 }
 
 function buildChart(canvas, label, yFmt) {
@@ -227,7 +240,9 @@ async function refresh() {
     $('kReq').textContent = req.toLocaleString();
     $('kErr').textContent = req ? pct(err / req) : '–';
     $('kAnom').textContent = b.filter(x => x.is_anomaly).length;
-    $('kAlerts').textContent = alerts.filter(a => a.status === 'delivered').length;
+    const dead = alerts.filter(a => a.status === 'dead').length, pending = alerts.filter(a => a.status === 'pending').length;
+    $('kAlerts').textContent = alerts.filter(a => a.status === 'delivered').length +
+      (pending || dead ? ` (${pending} retrying, ${dead} dead)` : '');
     $('subtitle').textContent = `${health.logs.toLocaleString()} log lines stored · webhook → ${health.webhook_target} · auto-refresh 10s`;
 
     $('tSvc').querySelector('tbody').innerHTML = svcs.map(s => `<tr>
@@ -239,7 +254,7 @@ async function refresh() {
     $('tAlerts').querySelector('tbody').innerHTML = alerts.map(a => `<tr>
       <td>${fmtTime(a.bucket_start)}</td><td>${esc(a.service)}</td><td>${badge(a.severity)}</td>
       <td class="expl">${esc(a.payload.summary)}</td>
-      <td>${a.status === 'delivered' ? `<span style="color:var(--good-text)">✓ ${a.http_status}</span>` : `✗ ${esc(a.error || a.status)}`}</td></tr>`).join('')
+      <td>${deliveryCell(a)}</td></tr>`).join('')
       || '<tr><td colspan="5" class="muted">No alerts fired.</td></tr>';
   } catch (e) { toast('Refresh failed: ' + e.message); }
 }
@@ -279,6 +294,13 @@ window.addEventListener('DOMContentLoaded', () => {
     const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     root.dataset.theme = dark ? 'light' : 'dark'; applyThemeToCharts();
   };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('button.replay'); if (!b) return;
+    b.disabled = true;
+    try { await api(`/alerts/${b.dataset.id}/retry`, { method: 'POST' }); toast('Alert re-queued'); }
+    catch (err) { toast(err.message); }
+    setTimeout(refresh, 1500);
+  });
   refresh(); setInterval(refresh, 10000);
 });
 </script>
