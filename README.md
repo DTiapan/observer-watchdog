@@ -6,6 +6,7 @@ breached, and shows health trends on a dashboard**. It runs on a free, zero-setu
 and needs no cloud resources.
 
 Architecture, data flow, estimates and roadmap: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Presentation deck: [`docs/DECK.md`](docs/DECK.md) (Marp Markdown) · [PPTX](docs/deck/Observer-Deck.pptx) · [PDF](docs/deck/Observer-Deck.pdf).
 
 Built for the 2026 New Hire "Vibe Coding" Challenge (Project 3). All code was written by an AI
 agent under human architectural direction; see [`prompts.md`](prompts.md) for the full audit log.

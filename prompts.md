@@ -242,3 +242,17 @@ git push -u origin main
 
 **Agent outcome:** Used the "push an existing repository" path: pushed `main` with the full commit history to
 https://github.com/DTiapan/observer-watchdog (public). Verified `.env` and database files are not in the repo.
+
+---
+
+## Prompt 16 · 2026-12-13 11:11 UTC
+
+```
+Okay, now An presentation deck (PPT or Markdown).
+```
+
+**Agent outcome:** Wrote a 13-slide deck as Marp Markdown (`docs/DECK.md`, renders on GitHub) and exported
+it to `docs/deck/Observer-Deck.pptx` and `.pdf` with marp-cli. Slides: problem, requirements → delivered,
+architecture (new two-row diagram `docs/diagrams/architecture-deck.png`), ingestion contract, rule layer, AI
+analyst, decision modes, alerting, live dashboard, known limitations, build workflow, 2-minute quick start.
+Every number is taken from the README or measured runs. Layout checked by rendering the slides to images.

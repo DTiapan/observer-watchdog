@@ -1,0 +1,16 @@
+flowchart TB
+  subgraph R1["Ingest and detect"]
+    direction LR
+    A["Log sources<br/>JSON · text · nginx"] -->|POST /ingest| B["Ingestion + parser<br/>validate · dedup · limits"]
+    B -->|one transaction| C[("SQLite<br/>logs + RED rollups")]
+    C --> D["Rule layer<br/>z-score · binomial<br/>IsolationForest"]
+    D -->|onset minutes only| AI["AI layer · OpenRouter<br/>evidence → JSON verdict<br/>guardrails · budget"]
+  end
+  subgraph R2["Decide, alert, show"]
+    direction LR
+    F{"Decision engine<br/>rules_first · hybrid · ai_first"} -->|one transaction| G[("anomalies<br/>alert outbox · ai_runs")]
+    G --> H["Delivery worker<br/>HMAC · 1 + 3 retries<br/>dead letter"]
+    H -->|signed POST| I["Webhook<br/>sink or any URL"]
+    G --> K["Read API"] --> L["Dashboard"]
+  end
+  R1 -->|"rule findings + AI verdict (category · cause · confidence)"| R2
