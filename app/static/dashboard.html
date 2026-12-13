@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Observer · Health Dashboard</title>
+<script src="/static/vendor/chart.umd.js"></script>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface-1: #ffffff; --text-primary: #191919; --text-secondary: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+    --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d; --good-text: #006c10;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+      --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+      --good-text: #53c556;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919; --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+    --good-text: #53c556;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .viz-root { background: var(--page); color: var(--text-primary); min-height: 100vh; padding: 20px 24px 40px; }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
+  .sub { color: var(--text-secondary); font-size: 12px; }
+  .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  select, button { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
+                   background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+  button.primary { background: var(--series-1); color: #fff; border-color: transparent; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .grid { display: grid; gap: 14px; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 14px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .tile .label { color: var(--text-secondary); font-size: 12px; }
+  .tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .charts { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); margin-bottom: 14px; }
+  .chart-box { position: relative; height: 260px; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  .badge { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; margin-right: 6px; vertical-align: -1px; }
+  .muted { color: var(--text-secondary); }
+  .expl { font-size: 12px; color: var(--text-secondary); max-width: 640px; }
+  .tables { grid-template-columns: minmax(320px, 1fr) minmax(420px, 2fr); }
+  @media (max-width: 900px) { .tables, .charts { grid-template-columns: 1fr; } }
+  #toast { position: fixed; bottom: 18px; right: 18px; padding: 10px 14px; border-radius: 10px;
+           background: var(--text-primary); color: var(--surface-1); display: none; max-width: 420px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>Observer · Event Watchdog</h1>
+    <span class="sub" id="subtitle">Loading…</span>
+  </header>
+
+  <div class="filters">
+    <label class="sub" for="svc">Service</label>
+    <select id="svc"><option value="">All services</option></select>
+    <label class="sub" for="range">Range</label>
+    <select id="range">
+      <option value="60">Last 1h</option><option value="180" selected>Last 3h</option>
+      <option value="360">Last 6h</option><option value="1440">Last 24h</option>
+    </select>
+    <span style="flex:1"></span>
+    <button id="btnSim" class="primary" title="Reset DB, generate 3h of logs with 3 injected incidents, detect">Generate demo data</button>
+    <button id="btnDetect">Run detection</button>
+    <button id="btnTheme" title="Toggle light/dark">Theme</button>
+  </div>
+
+  <div class="grid tiles">
+    <div class="card tile"><div class="label">Requests (range)</div><div class="value" id="kReq">–</div></div>
+    <div class="card tile"><div class="label">Error rate (range)</div><div class="value" id="kErr">–</div></div>
+    <div class="card tile"><div class="label">Anomalous minutes</div><div class="value" id="kAnom">–</div></div>
+    <div class="card tile"><div class="label">Webhook alerts sent</div><div class="value" id="kAlerts">–</div></div>
+  </div>
+
+  <div class="grid charts">
+    <div class="card">
+      <h2>Error rate per minute</h2>
+      <div class="sub">5xx / ERROR-level share of requests. Ringed points are detected anomalies.</div>
+      <div class="chart-box"><canvas id="cErr" aria-label="Error rate chart" role="img"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>p95 latency per minute (ms)</h2>
+      <div class="sub">Same anomaly markers. Separate chart on purpose: different units, one axis each.</div>
+      <div class="chart-box"><canvas id="cLat" aria-label="Latency chart" role="img"></canvas></div>
+    </div>
+  </div>
+
+  <div class="grid tables">
+    <div class="card">
+      <h2>Service health</h2>
+      <div class="sub">Last 15 minutes of log time. Health 0–100 = error rate + latency regression.</div>
+      <table id="tSvc"><thead><tr><th>Service</th><th>Status</th><th class="num">Health</th>
+        <th class="num">Err %</th><th class="num">p95 ms</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Alert feed</h2>
+      <div class="sub">Webhook deliveries (cooldown-suppressed repeats hidden). Newest first.</div>
+      <table id="tAlerts"><thead><tr><th>Time (UTC)</th><th>Service</th><th>Severity</th><th>Why</th><th>Delivery</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(v).trim();
+const SEV = { critical: '--critical', warning: '--warning', healthy: '--good' };
+const SEV_ICON = { critical: '▲', warning: '◆', healthy: '✓' };
+let services = [];               // fixed order => fixed colour per service, never re-assigned on filter
+let charts = {};
+
+const fmtTime = (ts) => new Date(ts * 1000).toISOString().slice(11, 16);
+const pct = (x) => x == null ? '–' : (x * 100).toFixed(1) + '%';
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const colorFor = (svc) => css('--series-' + ((services.indexOf(svc) % 8) + 1));
+
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 4500); }
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(path + ' → HTTP ' + r.status);
+  return r.json();
+}
+
+function badge(status) {
+  const s = status || 'healthy';
+  return `<span class="badge"><span class="dot" style="background:var(${SEV[s]})"></span>${SEV_ICON[s]} ${s}</span>`;
+}
+
+function buildChart(canvas, label, yFmt) {
+  return new Chart(canvas, {
+    type: 'line',
+    data: { labels: [], datasets: [] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'top', align: 'start', labels: { color: css('--text-secondary'), boxWidth: 10, boxHeight: 10,
+                  filter: (item) => !item.text.startsWith('_') } },
+        tooltip: { callbacks: { label: (c) => c.dataset.label.startsWith('_') ? null
+                   : `${c.dataset.label}: ${c.parsed.y == null ? '–' : yFmt(c.parsed.y)}` } },
+      },
+      scales: {
+        x: { ticks: { color: css('--text-secondary'), maxTicksLimit: 10, maxRotation: 0 },
+             grid: { display: false }, border: { color: css('--axis') } },
+        y: { beginAtZero: true, ticks: { color: css('--text-secondary'), callback: yFmt },
+             grid: { color: css('--grid') }, border: { display: false } },
+      },
+    },
+  });
+}
+
+function datasetsFor(buckets, labels, field, shown) {
+  const idx = Object.fromEntries(labels.map((l, i) => [l, i]));
+  const ds = [];
+  for (const svc of shown) {
+    const data = new Array(labels.length).fill(null);
+    const radius = new Array(labels.length).fill(0);
+    const ring = new Array(labels.length).fill('transparent');
+    for (const b of buckets) {
+      if (b.service !== svc) continue;
+      const i = idx[b.bucket_start];
+      data[i] = b[field];
+      if (b.is_anomaly) { radius[i] = 5; ring[i] = css(b.severity === 'critical' ? '--critical' : '--warning'); }
+    }
+    const c = colorFor(svc);
+    ds.push({ label: svc, data, borderColor: c, backgroundColor: c, borderWidth: 2, tension: 0.2, spanGaps: true,
+              pointRadius: radius, pointHoverRadius: 6, pointBackgroundColor: c,
+              pointBorderColor: ring, pointBorderWidth: 3 });
+  }
+  return ds;
+}
+
+async function refresh() {
+  const svc = $('svc').value, minutes = $('range').value;
+  try {
+    const [ts, svcs, alerts, health] = await Promise.all([
+      api(`/metrics/timeseries?minutes=${minutes}` + (svc ? `&service=${encodeURIComponent(svc)}` : '')),
+      api('/services'), api('/alerts?limit=50'), api('/health'),
+    ]);
+    // stable service order for colours
+    for (const s of svcs.map(x => x.service).sort()) if (!services.includes(s)) services.push(s);
+    const sel = $('svc');
+    if (sel.options.length - 1 !== services.length) {
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">All services</option>' + services.map(s => `<option>${esc(s)}</option>`).join('');
+      sel.value = cur;
+    }
+    const b = ts.buckets;
+    const labelsTs = [...new Set(b.map(x => x.bucket_start))].sort((a, c) => a - c);
+    const shown = svc ? [svc] : services.filter(s => b.some(x => x.service === s));
+    const labels = labelsTs.map(fmtTime);
+    for (const [key, field] of [['err', 'error_rate'], ['lat', 'p95_latency_ms']]) {
+      charts[key].data.labels = labels;
+      charts[key].data.datasets = datasetsFor(b, labelsTs, field, shown);
+      charts[key].update();
+    }
+    const req = b.reduce((a, x) => a + x.requests, 0), err = b.reduce((a, x) => a + x.errors, 0);
+    $('kReq').textContent = req.toLocaleString();
+    $('kErr').textContent = req ? pct(err / req) : '–';
+    $('kAnom').textContent = b.filter(x => x.is_anomaly).length;
+    $('kAlerts').textContent = alerts.filter(a => a.status === 'delivered').length;
+    $('subtitle').textContent = `${health.logs.toLocaleString()} log lines stored · webhook → ${health.webhook_target} · auto-refresh 10s`;
+
+    $('tSvc').querySelector('tbody').innerHTML = svcs.map(s => `<tr>
+      <td><span class="swatch" style="background:${colorFor(s.service)}"></span>${esc(s.service)}</td>
+      <td>${badge(s.status)}</td><td class="num">${s.health ?? '–'}</td>
+      <td class="num">${pct(s.error_rate)}</td><td class="num">${s.p95_latency_ms == null ? '–' : Math.round(s.p95_latency_ms)}</td></tr>`).join('')
+      || '<tr><td colspan="5" class="muted">No data yet. Click “Generate demo data” or POST /ingest.</td></tr>';
+
+    $('tAlerts').querySelector('tbody').innerHTML = alerts.map(a => `<tr>
+      <td>${fmtTime(a.bucket_start)}</td><td>${esc(a.service)}</td><td>${badge(a.severity)}</td>
+      <td class="expl">${esc(a.payload.summary)}</td>
+      <td>${a.status === 'delivered' ? `<span style="color:var(--good-text)">✓ ${a.http_status}</span>` : `✗ ${esc(a.error || a.status)}`}</td></tr>`).join('')
+      || '<tr><td colspan="5" class="muted">No alerts fired.</td></tr>';
+  } catch (e) { toast('Refresh failed: ' + e.message); }
+}
+
+async function action(btn, path, body, msg) {
+  btn.disabled = true;
+  try {
+    const r = await api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                body: body ? JSON.stringify(body) : undefined });
+    const d = r.detection || r;
+    toast(msg(r, d)); await refresh();
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+
+function applyThemeToCharts() {
+  for (const c of Object.values(charts)) {
+    c.options.scales.x.ticks.color = c.options.scales.y.ticks.color = css('--text-secondary');
+    c.options.scales.y.grid.color = css('--grid'); c.options.scales.x.border.color = css('--axis');
+    c.options.plugins.legend.labels.color = css('--text-secondary');
+  }
+  refresh();
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  charts.err = buildChart($('cErr'), 'Error rate', (v) => (v * 100).toFixed(0) + '%');
+  charts.lat = buildChart($('cLat'), 'p95 latency', (v) => Math.round(v) + ' ms');
+  const q = new URLSearchParams(location.search).get('service');
+  if (q) { $('svc').innerHTML += `<option>${esc(q)}</option>`; $('svc').value = q; }
+  $('svc').onchange = refresh; $('range').onchange = refresh;
+  $('btnSim').onclick = () => action($('btnSim'), '/simulate', { minutes: 180, incidents: true },
+    (r, d) => `Ingested ${r.accepted.toLocaleString()} lines · ${d.new_anomalies.length} anomalous minutes · ${d.alerts.filter(a => a.status === 'delivered').length} alerts sent`);
+  $('btnDetect').onclick = () => action($('btnDetect'), '/detect', null,
+    (r, d) => `${d.new_anomalies.length} new anomalies · ${d.alerts.filter(a => a.status === 'delivered').length} alerts sent`);
+  $('btnTheme').onclick = () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark'; applyThemeToCharts();
+  };
+  refresh(); setInterval(refresh, 10000);
+});
+</script>
+</body>
+</html>

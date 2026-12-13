@@ -1,0 +1,214 @@
+# Observer: Intelligent Observability & Event Watchdog
+
+A Python, API-first SRE service that **ingests application/platform logs, detects error and
+latency anomalies with statistical + ML logic, fires signed webhook alerts when thresholds are
+breached, and shows health trends on a dashboard**. It runs on a free, zero-setup database (SQLite)
+and needs no cloud resources.
+
+Built for the 2026 New Hire "Vibe Coding" Challenge (Project 3). All code was written by an AI
+agent under human architectural direction; see [`prompts.md`](prompts.md) for the full audit log.
+
+![dashboard](docs/dashboard.png)
+
+---
+
+## Quick start (about 2 minutes)
+
+Requires Python 3.10+.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+uvicorn app.main:app --port 8000
+```
+
+Open **http://localhost:8000** and click **Generate demo data**. That resets the database, generates 3
+hours of logs across 4 services with 3 injected incidents, ingests them, runs detection and fires
+alerts. The charts and alert feed fill in straight away.
+
+Interactive API docs (Swagger) are at **http://localhost:8000/docs**.
+
+### Other ways to feed it
+
+```bash
+# 1) Generate a log file, then ingest it as raw text (mixed JSON / plain text / nginx formats)
+python scripts/generate_logs.py --minutes 180 --out data/sample.log
+curl -X POST "http://localhost:8000/ingest?default_service=api-gateway" \
+     -H "Content-Type: text/plain" --data-binary @data/sample.log
+
+# 2) Live mode: stream logs in real time; a payments outage starts after 2 minutes
+python scripts/stream_logs.py --incident-after 120
+
+# 3) Send a few lines as JSON
+curl -X POST http://localhost:8000/ingest -H "Content-Type: application/json" -d '{
+  "lines": ["2026-12-13T08:00:01Z ERROR [payments] DB timeout status=500 latency_ms=812"]}'
+```
+
+### Run the tests
+
+```bash
+pytest -q          # 28 tests: parser, detector accuracy, alerting, API end-to-end
+```
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Log sources<br/>JSON · text · nginx] -->|POST /ingest| B[Parser<br/>normalise + classify]
+    B --> C[(SQLite<br/>logs)]
+    C --> D[Bucketizer<br/>per service · per minute]
+    D --> E[Detector]
+    E -->|z-score + binomial test| F{Anomaly?}
+    E -->|IsolationForest| F
+    F -->|yes| G[(anomalies)]
+    G --> H[Alert dispatcher<br/>cooldown · escalation · HMAC · retries]
+    H -->|POST signed JSON| I[Webhook<br/>built-in sink or any URL]
+    H --> J[(alerts audit)]
+    C & G & J --> K[Read API] --> L[Dashboard]
+```
+
+| Module | Responsibility |
+|---|---|
+| `app/parser.py` | Auto-detects JSON lines, plain-text (`TS LEVEL [service] msg k=v`) and nginx/Apache combined logs. Normalises timestamp (UTC), service, level, HTTP status and latency. A line is an **error** if the level is ERROR/CRITICAL/FATAL or the status is 5xx. 4xx is deliberately *not* counted, because a client error isn't our outage. |
+| `app/db.py` | SQLite schema: `logs`, `anomalies`, `alerts`, `webhook_inbox`. WAL mode. |
+| `app/detector.py` | Bucketizing and the detection logic (below). |
+| `app/alerts.py` | Webhook payload, HMAC-SHA256 signing, delivery with retries/backoff, cooldown and escalation. |
+| `app/pipeline.py` | Orchestration: ingest → detect → persist → alert. Idempotent. |
+| `app/main.py` | FastAPI app and dashboard serving. |
+| `app/simulator.py` | Synthetic multi-service traffic with injectable incidents. |
+
+## How the detection ("AI logic") works
+
+Logs are aggregated per service into 1-minute buckets: requests, errors, error rate and p95 latency.
+Three signals are combined:
+
+1. **Anomaly-aware rolling z-score.** Each bucket's error rate and p95 latency are compared with
+   the mean and standard deviation of the previous 30 *non-anomalous* buckets. Leaving out anomalous
+   buckets matters. With a naive rolling mean, a 20-minute outage "teaches" the baseline that 40%
+   errors is normal and the detector goes quiet halfway through the incident (a test covers this).
+2. **Binomial significance test.** A z-score ignores sample size: 3 errors in 30 requests is "10%"
+   with a huge z, yet it happens by chance constantly. An error spike must also satisfy
+   `P(X ≥ errors | n = requests, p = baseline) < 1e-4`. On the sample data this one change removed all 5
+   false-positive minutes (out of 24 flagged) and kept every real incident.
+3. **IsolationForest** (scikit-learn, unsupervised) fitted per service on
+   `[error_rate, p95_latency, log(volume)]`. It catches odd *combinations* that no single metric
+   exposes. Used alone it's noisy, so it only raises an anomaly when a metric is also moderately
+   elevated (z ≥ 2) and above its floor. Otherwise it serves as corroborating evidence in the alert.
+
+**Absolute floors** (≥10 requests, ≥5% error rate, ≥300 ms p95) stop alerts that are statistically
+significant but don't matter operationally. **Severity** is `critical` when the error rate is ≥20% or
+p95 is ≥5× the baseline, and `warning` otherwise.
+
+Every anomaly gets a **plain-English explanation** built from the evidence, for example:
+
+> payments error rate hit 44.4% (24/54 requests) against a baseline of 1.1% (z=31.6, binomial
+> p=2.2e-32). payments p95 latency rose to 458 ms against a baseline of 193 ms (z=15.9).
+> IsolationForest independently confirmed this bucket as an outlier. Top error messages:
+> "DB connection pool exhausted (timeout=5000ms)" x21; …
+
+### Measured on one run of the bundled sample (3h, 4 services, ~52k lines, 3 incidents)
+
+| | Result |
+|---|---|
+| Incidents detected | 3 / 3 (payments outage, inventory deadlocks, auth latency regression) |
+| False-positive anomalies outside incident windows | 0 |
+| Alerts delivered | 3–4 (one per incident, plus an occasional warning→critical escalation) instead of 16–19 (one per anomalous minute) |
+| Detection run time | ~1 s for 720 buckets |
+
+## Alerting
+
+* **Simulated webhook.** By default alerts go to the built-in sink (`internal://webhook-sink`) and
+  show up in `GET /webhook/inbox`. Set `WEBHOOK_URL` to send real HTTP POSTs anywhere: the app's
+  own `http://localhost:8000/webhook/sink`, `https://webhook.site/...`, or a Slack-compatible relay.
+* **Signed.** Header `X-Observer-Signature: sha256=<HMAC of body>` using `WEBHOOK_SECRET`. The sink
+  rejects bad signatures with 401.
+* **Retries** with exponential backoff on network errors, 5xx and 429. No retries on other 4xx.
+* **Cooldown (10 min, in log time)** turns a multi-minute incident into one alert. A **critical**
+  anomaly breaks through a cooldown that only covered warnings, which is escalation.
+  Using log time instead of wall-clock time means replayed files behave exactly like live traffic.
+* **Idempotent.** Anomalies are unique per (service, minute), so re-running detection never re-alerts.
+* **Audit trail.** Every alert, including suppressed ones, is stored in `alerts` with its payload,
+  HTTP status, attempts and error.
+
+Example payload:
+
+```json
+{
+  "event": "observer.anomaly.detected",
+  "severity": "critical",
+  "service": "payments",
+  "window_start": "2026-12-13T07:26:00+00:00",
+  "window_seconds": 60,
+  "reasons": ["error_rate_spike", "latency_spike", "isolation_forest"],
+  "metrics": {"requests": 54, "errors": 24, "error_rate": 0.4444, "p95_latency_ms": 458.2,
+              "error_z": 31.64, "latency_z": 15.86, "binomial_p_value": 2.2e-32, "iforest_score": 0.759},
+  "summary": "payments error rate hit 44.4% ...",
+  "dashboard_url": "http://localhost:8000/?service=payments",
+  "anomaly_id": 12
+}
+```
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/ingest` | Ingest logs (`text/plain` body, or JSON `{"lines": [...], "default_service": "..."}`). Runs detection unless `?detect=false`. |
+| POST | `/detect` | Run detection over the last 24h of log time and alert on new anomalies |
+| POST | `/simulate` | Demo: reset, generate logs with incidents, ingest and detect |
+| POST | `/admin/reset` | Wipe all data |
+| GET | `/services` | Per-service health over the last 15 min (status, health score, error %, p95) |
+| GET | `/metrics/timeseries?service=&minutes=` | Per-minute metrics and detector output |
+| GET | `/anomalies` | Detected anomalies with explanations |
+| GET | `/alerts?include_suppressed=` | Alert delivery log |
+| POST | `/webhook/sink` | Example receiver that verifies the signature |
+| GET | `/webhook/inbox` | What the sink received |
+| GET | `/health` | Liveness |
+| GET | `/` | Dashboard |
+
+## Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OBSERVER_DB` | `data/observer.db` | SQLite file |
+| `WEBHOOK_URL` | *(empty → internal sink)* | Where alerts are POSTed |
+| `WEBHOOK_SECRET` | `observer-dev-secret` | HMAC key. **Change it outside a demo.** |
+| `OBSERVER_Z_THRESHOLD` | `3.5` | z-score needed for a spike |
+| `OBSERVER_BINOM_ALPHA` | `1e-4` | Binomial significance level for error spikes |
+| `OBSERVER_WINDOW` / `OBSERVER_MIN_PERIODS` | `30` / `10` | Baseline length / warm-up buckets |
+| `OBSERVER_MIN_ERROR_RATE` | `0.05` | Error-rate floor |
+| `OBSERVER_MIN_REQUESTS` | `10` | Minimum requests per bucket to score it |
+| `OBSERVER_MIN_LATENCY_MS` | `300` | p95 floor for latency spikes |
+| `OBSERVER_ALERT_COOLDOWN_SECONDS` | `600` | Alert cooldown per service |
+| `OBSERVER_IFOREST_CONTAMINATION` | `0.02` | IsolationForest outlier share |
+
+## Design decisions and honest limitations
+
+* **SQLite instead of Postgres**: free, zero-setup, and plenty for one node at demo scale.
+  `db.py` is the only module that touches SQL, so swapping in Postgres is a contained change.
+* **Detection recomputes over the last 24h on each run** (~1 s at this scale). That's simple and
+  correct, but at millions of lines per day you'd keep incremental per-bucket aggregates instead.
+* **IsolationForest is refitted on every run** and isn't persisted. That's fine here, but it doesn't
+  scale and it can shift slightly as new data arrives.
+* **No seasonality model.** The baseline is the last 30 minutes, so a regular daily peak that's
+  steeper than that window could alert. Next step: weekly/daily seasonal baselines (e.g. STL).
+* **Traffic drops to zero aren't alerted yet.** A silent service is an outage signal worth adding.
+* **Explanations are deterministic templates, not an LLM.** That's a deliberate choice: they're
+  reproducible, free and can't hallucinate. An optional LLM summary could sit on top of the same
+  evidence.
+* **No auth on the API.** Put it behind a gateway or add API keys before exposing it.
+* The last, still-filling minute is never scored, to avoid alerting on half-empty buckets.
+
+## Project layout
+
+```
+app/          FastAPI app, parser, detector, alerts, pipeline, simulator, static dashboard
+scripts/      generate_logs.py (sample file), stream_logs.py (live demo)
+tests/        pytest suite
+prompts.md    full prompt audit log
+```
+
+Chart.js 4.4.1 (MIT) is vendored under `app/static/vendor/` so the dashboard works offline.
