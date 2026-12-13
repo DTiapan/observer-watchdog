@@ -126,7 +126,7 @@ def decide(closed: pd.DataFrame, flagged: pd.DataFrame, verdicts: dict, s: Setti
                 (critical rule hits still page: a hard floor the AI can't override)
     rules_first rules decide; the AI only annotates
     """
-    mode = s.ai_decision_mode if s.ai_decision_mode in ("hybrid", "ai_first", "rules_first") else "hybrid"
+    mode = s.ai_decision_mode if s.ai_decision_mode in ("hybrid", "ai_first", "rules_first") else "rules_first"
     out: list[tuple[dict, Optional[str]]] = []
     flagged_keys = set()
     for row in flagged.sort_values("bucket_start").to_dict("records"):

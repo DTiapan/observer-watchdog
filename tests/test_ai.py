@@ -16,6 +16,7 @@ MINUTES = 120
 def world(settings, monkeypatch):
     """Two hours of traffic ending now, with a 38% error incident on payments 20 minutes ago."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("OBSERVER_DECISION_MODE", "hybrid")  # exercise the full decision logic
     ai.reset_state()
     end = (time.time() // 60) * 60
     start = end - MINUTES * 60
@@ -238,5 +239,18 @@ def test_daily_budget_stops_calls(world, monkeypatch):
 def test_ai_status_endpoint(client, monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     r = client.get("/ai/status").json()
-    assert r["mode"] == "disabled" and r["decision_mode"] == "hybrid"
+    assert r["mode"] == "disabled" and r["decision_mode"] == "rules_first"
     assert client.get("/ai/runs").json() == []
+
+
+def test_rules_first_default_never_lets_ai_raise_or_mute(world, monkeypatch):
+    monkeypatch.delenv("OBSERVER_DECISION_MODE", raising=False)
+    s = get_settings()
+    assert s.ai_decision_mode == "rules_first"
+    fake = FakeLLM(decide=lambda svc, e: verdict(svc, svc != "payments", "warning", 0.99, category="noise"
+                                                 if svc == "payments" else "other"))
+    monkeypatch.setattr(ai, "_call_llm", fake)
+    res = pipeline.run_detection(s)
+    assert fake.calls
+    assert all(a["source"] == "rules" for a in res["new_anomalies"])   # no AI-only anomalies
+    assert all(a["status"] != "suppressed" or a["error"] == "cooldown" for a in res["alerts"])  # no AI mutes

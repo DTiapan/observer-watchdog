@@ -164,3 +164,16 @@ no incident, so against the simulator's ground truth they are false positives; s
 (inventory deadlocks labelled `traffic_surge`, DB pool exhaustion labelled `other`). Saved the screenshot as
 `docs/dashboard-ai-live.png` for the README and deck. Proposed tightening the AI-only alerts and left the
 decision to the reviewer.
+
+---
+
+## Prompt 11 · 2026-12-13 10:32 UTC
+
+```
+All right. Yes. I think let's stop the further development here. No more tightening On AI alerts. That's fine if we are getting the couple of false alarms because we're just in MVP phase. What we want to get running is ingestion to the webhook alerts, and it's working fine. So we will stop it for now. And for demo mode, what we will do is just switch to default the rules first mode so that we always get the proper alerts, and we will add known limitations section in the readme, like where we found this AI mislabeling some of the incident categories. For example, the DB pull outage labeled at author, right? That will come as we keep on polishing the logic. There was another which was raising two AI only alerts on background noise, So that's fine for now.
+```
+
+**Agent outcome:** Feature development stopped. The default `OBSERVER_DECISION_MODE` is now `rules_first`
+(the AI annotates and can't raise or mute alerts), with a test that proves it. Added a "Known limitations"
+section to the README (DB pool outage labelled `other`, deadlocks labelled `traffic_surge`, two AI-only alerts on
+background noise) and a ROADMAP line for tightening the AI. 106 tests.

@@ -225,9 +225,9 @@ consecutive failures a circuit breaker skips the AI for 5 minutes.
 
 | Mode | Behaviour |
 |---|---|
-| `hybrid` (default) | Rules and AI both on. Rules hit + AI agrees → source `both`, the AI cause leads the alert text. AI-only finding with confidence ≥ 0.7 → source `ai` alert. AI calls a rule hit `noise` with confidence ≥ 0.9 → anomaly stored, alert muted (`ai_noise`). |
+| `rules_first` (default) | Rules decide; the AI only annotates (category and probable cause in the alert). Chosen for the demo so every page is backed by the rules. |
+| `hybrid` | Rules and AI both on. Rules hit + AI agrees → source `both`, the AI cause leads the alert text. AI-only finding with confidence ≥ 0.7 → source `ai` alert. AI calls a rule hit `noise` with confidence ≥ 0.9 → anomaly stored, alert muted (`ai_noise`). |
 | `ai_first` | The AI decides while it is available: a rule hit it rejects is muted. Rules alone decide when the AI is down. |
-| `rules_first` | Rules decide; the AI only annotates. |
 
 In every mode a **critical** rule finding always pages: the AI can't mute it. With no
 `OPENROUTER_API_KEY` the AI is off and the system is exactly the rule engine above.
@@ -238,10 +238,10 @@ dashboard has an "AI analyst" tile, and each alert shows a `rules` / `AI only` /
 Webhook payloads carry `source` and an `ai` block (model, category, probable_cause, confidence,
 correlated_services).
 
-**Honest limits.** The AI path is covered by 15 tests with a mocked OpenRouter client. It has not
-been exercised against the live API from the build environment (openrouter.ai is not reachable
-there); run it locally with a key to see real verdicts. The model can still be wrong about the
-*cause*; the guardrails only stop it from inventing services or paging on healthy data.
+The AI path is covered by 16 tests with a mocked OpenRouter client and was verified live by the
+reviewer against OpenRouter (`openai/gpt-oss-120b`: 8 calls for $0.006). See Known limitations.
+
+![dashboard with AI on](docs/dashboard-ai-live.png)
 
 ## Alerting
 
@@ -322,11 +322,25 @@ Example payload:
 | `OBSERVER_IFOREST_CONTAMINATION` | `0.02` | IsolationForest outlier share |
 | `OPENROUTER_API_KEY` | *(empty → AI off)* | Enables the AI layer |
 | `OBSERVER_AI_MODEL` | `anthropic/claude-opus-5.5` | Any OpenRouter model slug |
-| `OBSERVER_DECISION_MODE` | `hybrid` | `hybrid`, `ai_first` or `rules_first` |
+| `OBSERVER_DECISION_MODE` | `rules_first` | `hybrid`, `ai_first` or `rules_first` |
 | `OBSERVER_AI_DAILY_BUDGET_USD` | `5` | Stop calling the AI after this spend in 24 h |
 | `OBSERVER_AI_MAX_CALLS_PER_RUN` | `4` | Parallel AI calls per detection run |
 | `OBSERVER_AI_TIMEOUT` | `30` | Seconds per AI call |
 | `OBSERVER_AI_MIN_CONFIDENCE` / `OBSERVER_AI_NOISE_CONFIDENCE` | `0.7` / `0.9` | AI-only alert / AI mute thresholds |
+
+## Known limitations (found in live AI testing)
+
+* **The AI mislabels some incident categories.** In the live run, a DB connection-pool outage in
+  payments was labelled `other` instead of `dependency_failure`, and inventory deadlocks were
+  labelled `traffic_surge`. The probable-cause text was right in both cases; the label was not.
+* **AI-only alerts can fire on background noise.** In `hybrid` mode the AI raised two "AI only"
+  payments alerts on normal 5–8% error blips where no incident was injected, and called one of
+  them a "deployment regression" with no deployment in the evidence.
+* **Mitigation for the MVP:** the default decision mode is `rules_first`, so every alert is
+  raised by the rules and the AI only adds its explanation. Tightening AI-only alerts and the
+  category labels is on the [roadmap](docs/ROADMAP.md).
+* The live test used a small open model; a stronger model is likely to label better but this has
+  not been measured.
 
 ## Design decisions and honest limitations
 

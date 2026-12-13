@@ -65,10 +65,10 @@ class Settings:
     ai_daily_budget_usd: float = field(default_factory=lambda: _f("OBSERVER_AI_DAILY_BUDGET_USD", 5.0))
     ai_breaker_threshold: int = field(default_factory=lambda: _i("OBSERVER_AI_BREAKER_THRESHOLD", 3))
     ai_breaker_cooldown_seconds: float = field(default_factory=lambda: _f("OBSERVER_AI_BREAKER_COOLDOWN", 300))
-    # hybrid (default): rules and AI both on; either can raise, AI can mute a low-confidence warning.
+    # rules_first (default, demo): rules decide, AI only annotates.
+    # hybrid: rules and AI both on; either can raise, AI can mute a low-confidence warning.
     # ai_first: AI decides while it is available, rules only when it is not.
-    # rules_first: rules decide, AI only annotates.
-    ai_decision_mode: str = field(default_factory=lambda: os.getenv("OBSERVER_DECISION_MODE", "hybrid"))
+    ai_decision_mode: str = field(default_factory=lambda: os.getenv("OBSERVER_DECISION_MODE", "rules_first"))
     ai_min_confidence: float = field(default_factory=lambda: _f("OBSERVER_AI_MIN_CONFIDENCE", 0.7))
     ai_noise_confidence: float = field(default_factory=lambda: _f("OBSERVER_AI_NOISE_CONFIDENCE", 0.9))
     public_url: str = field(default_factory=lambda: os.getenv("OBSERVER_PUBLIC_URL", "http://localhost:8000"))

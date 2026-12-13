@@ -16,3 +16,4 @@ health-trend dashboard, free database, API-first, README and deck. Everything el
 | AI prompt evaluation set (labelled incidents, accuracy tracking) | Valuable for trusting the AI, but the MVP only needs it to work with fallbacks. |
 | Prompt caching / cheaper model routing for the AI layer | Calls are already gated to incident onsets (well under $1/day); cost tuning isn't required. |
 | `ai_first` decision mode hardening | Built but not recommended for the demo; `hybrid` is the default. |
+| Tighten AI-only alerts (higher confidence, stricter significance) and fix AI category mislabels | Reviewer accepted a few false alarms for the MVP; demo runs `rules_first` so the AI can't raise or mute pages. |
